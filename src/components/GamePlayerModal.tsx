@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import { buildGameHostUrl, type CatalogItem, type SourceKey } from '../utils/catalogUtils';
 import { openAboutBlankCloak } from '../utils/cloakManager';
+import type { PlayerProfile } from '../utils/profileUtils';
 
 interface GamePlayerModalProps {
   item: CatalogItem | null;
@@ -17,7 +18,7 @@ interface GamePlayerModalProps {
   isFavorite: boolean;
   onToggleFavorite: (id: string) => void;
   onClose: () => void;
-  getGillaTicket?: () => Promise<string | null>;
+  profile?: PlayerProfile;
 }
 
 export const GamePlayerModal: React.FC<GamePlayerModalProps> = ({
@@ -26,7 +27,7 @@ export const GamePlayerModal: React.FC<GamePlayerModalProps> = ({
   isFavorite,
   onToggleFavorite,
   onClose,
-  getGillaTicket,
+  profile,
 }) => {
   const [sourceIndex, setSourceIndex] = useState(0);
   const [reloadNonce, setReloadNonce] = useState(0);
@@ -72,6 +73,21 @@ export const GamePlayerModal: React.FC<GamePlayerModalProps> = ({
       document.body.style.overflow = prevOverflow;
     };
   }, [item]);
+
+  // Live-sync StudyMath username to Gilla if the user updates their profile while playing
+  useEffect(() => {
+    if (!item || !profile) return;
+    const currentSource = item.sources[sourceIndex] || item.sources[0];
+    if (currentSource?.s !== 'gilla' || !iframeRef.current?.contentWindow) return;
+    try {
+      iframeRef.current.contentWindow.postMessage(
+        { type: 'studymath:profile', username: profile.username },
+        window.location.origin
+      );
+    } catch {
+      // ignore
+    }
+  }, [item, sourceIndex, profile?.username]);
 
   useEffect(() => {
     const onFsChange = () => {
@@ -360,22 +376,19 @@ export const GamePlayerModal: React.FC<GamePlayerModalProps> = ({
             } catch {
               // ignore focus error
             }
-            if (activeSource.s === 'gilla' && getGillaTicket) {
-              void getGillaTicket().then((ticket) => {
-                if (!ticket || !iframeRef.current?.contentWindow) return;
-                const sendTicket = () => {
-                  try {
-                    iframeRef.current?.contentWindow?.postMessage(
-                      { type: 'studymath:gilla-ticket', ticket },
-                      window.location.origin
-                    );
-                  } catch {
-                    // ignore
-                  }
-                };
-                sendTicket();
-                window.setTimeout(sendTicket, 1500);
-              });
+            if (activeSource.s === 'gilla' && profile) {
+              const sendProfileMsg = () => {
+                try {
+                  iframeRef.current?.contentWindow?.postMessage(
+                    { type: 'studymath:profile', username: profile.username },
+                    window.location.origin
+                  );
+                } catch {
+                  // ignore
+                }
+              };
+              sendProfileMsg();
+              window.setTimeout(sendProfileMsg, 1200);
             }
           }}
           sandbox="allow-scripts allow-same-origin allow-pointer-lock allow-forms allow-popups allow-modals"

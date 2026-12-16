@@ -304,9 +304,9 @@ export function rewriteGameHtml(html: string, source: GameSourceId): string {
     out = out.replace(
       /case\s+'owner':\s*OWNER\.on\s*=\s*!!m\.on;\s*OWNER\.role\s*=\s*m\.on\s*\?\s*\(m\.role\s*\|\|\s*'owner'\)\s*:\s*'';\s*OWNER\.tell\s*=\s*OWNER\.on;\s*ModMenu\.refresh\?\.\(\);/,
       `case 'owner': OWNER.on = !!m.on; OWNER.role = m.on ? (m.role || 'owner') : ''; OWNER.tell = OWNER.on;
-      if (m.displayName && /^APE\\d+$/i.test(String(profile.name || ''))) {
+      if (m.displayName) {
         const cleanDn = String(m.displayName).replace(/[^A-Za-z0-9 _-]/g, '').trim().slice(0, 12);
-        if (cleanDn) { profile.name = cleanDn; saveProfile(); sendProfile(); redrawComputers(); }
+        if (cleanDn && cleanDn !== profile.name) { profile.name = cleanDn; saveProfile(); sendProfile(); redrawComputers(); }
       }
       (function syncOwnerHud(){
         let btn = document.getElementById('smOwnerModBtn');
@@ -334,25 +334,49 @@ export function rewriteGameHtml(html: string, source: GameSourceId): string {
       })();
       ModMenu.refresh?.();`
     );
-    // Automatically send verified StudyMath auth ticket on WebSocket open & postMessage from parent
+    // Automatically sync StudyMath username profile on WebSocket open & postMessage from parent
     out = out.replace(
       /this\.ws\.onopen\s*=\s*\(\)\s*=>\s*\{\s*this\.open\s*=\s*true;\s*myArea\s*=\s*'';\s*if\s*\(this\.wantJoin\)\s*this\.hello\(\);\s*\};/,
-      `if (!window.__smTicketWired) {
-        window.__smTicketWired = true;
+      `const __readSmUsername = () => {
+        try {
+          const raw = localStorage.getItem('studymath_player_profile_v1');
+          if (raw) {
+            const parsed = JSON.parse(raw);
+            if (parsed && typeof parsed.username === 'string') return parsed.username.trim();
+          }
+        } catch {}
+        return typeof window.__smUsername === 'string' ? window.__smUsername.trim() : '';
+      };
+      const __applySmUsername = (uname) => {
+        const cleanFull = String(uname || '').trim().slice(0, 24);
+        window.__smUsername = cleanFull;
+        const cleanGilla = cleanFull.replace(/[^A-Za-z0-9 _-]/g, '').trim().slice(0, 12);
+        if (cleanGilla && cleanGilla !== profile.name) {
+          profile.name = cleanGilla;
+          saveProfile();
+          redrawComputers();
+        }
+        if (net && net.open) {
+          net.send({ t: 'smProfile', username: cleanFull });
+          if (cleanGilla) sendProfile();
+        }
+      };
+      if (!window.__smProfileWired) {
+        window.__smProfileWired = true;
         window.addEventListener('message', (ev) => {
-          if (ev.origin === location.origin && ev.data && ev.data.type === 'studymath:gilla-ticket' && typeof ev.data.ticket === 'string') {
-            window.__smGillaTicket = ev.data.ticket;
-            if (net && net.open) net.send({ t: 'auth', ticket: ev.data.ticket });
+          if (ev.origin === location.origin && ev.data && ev.data.type === 'studymath:profile' && typeof ev.data.username === 'string') {
+            __applySmUsername(ev.data.username);
           }
         });
       }
       this.ws.onopen = () => {
         this.open = true; myArea = '';
-        if (window.__smGillaTicket) this.send({ t: 'auth', ticket: window.__smGillaTicket });
-        fetch(location.origin + '/api/auth/gilla-ticket', { method: 'POST', credentials: 'include', headers: { 'X-Requested-With': 'StudyMath' } })
-          .then(r => r.ok ? r.json() : null)
-          .then(d => { if (d && d.ticket) { window.__smGillaTicket = d.ticket; if (this.open) this.send({ t: 'auth', ticket: d.ticket }); } })
-          .catch(() => {});
+        const smUname = __readSmUsername();
+        if (smUname) {
+          const cleanGilla = smUname.replace(/[^A-Za-z0-9 _-]/g, '').trim().slice(0, 12);
+          if (cleanGilla) { profile.name = cleanGilla; saveProfile(); redrawComputers(); }
+          this.send({ t: 'smProfile', username: smUname });
+        }
         if (this.wantJoin) this.hello();
       };`
     );

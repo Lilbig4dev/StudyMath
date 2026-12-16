@@ -78,14 +78,17 @@ describe('rewriteGameHtml', () => {
     assert.ok(out.includes('data-studymath-shim="1"'));
   });
 
-  it('injects base href, CORS anonymous flag, built-in WS routing, auto-join public room, osKey digit fix, hardened WebRTC voice, and strips cloudflareinsights beacon for gilla', () => {
-    const input = `<!doctype html><html><head><title>Gilla</title></head><body><script>const LOCAL_PAGE = /^(localhost|127\\.)/.test(location.hostname); const p = { room: typeof p.room === 'string' ? p.room : '' }; img.src = 'assets/tex/Gilla_LoadingSanta.jpg'; function osKey(id) { const digit = /^[0-9]$/.test(id); return digit; } m.peers.forEach(addPeer); async function startMic() { return true; } function closePeer(id) { const p = peers.get(id); if (p) { p.pc.close(); peers.delete(id); } }</script><script defer src='https://static.cloudflareinsights.com/beacon.min.js'></script></body></html>`;
+  it('injects base href, CORS anonymous flag, built-in WS routing, auto-join public room, osKey digit fix, smProfile owner sync, hardened WebRTC voice, and strips cloudflareinsights beacon for gilla', () => {
+    const input = `<!doctype html><html><head><title>Gilla</title></head><body><script>const LOCAL_PAGE = /^(localhost|127\\.)/.test(location.hostname); const p = { room: typeof p.room === 'string' ? p.room : '' }; img.src = 'assets/tex/Gilla_LoadingSanta.jpg'; function osKey(id) { const digit = /^[0-9]$/.test(id); return digit; } const TITLE_LOOK = { OWNER: ['#fff', '#000'] }; m.peers.forEach(addPeer); this.ws.onopen = () => { this.open = true; myArea = ''; if (this.wantJoin) this.hello(); }; async function startMic() { return true; } function closePeer(id) { const p = peers.get(id); if (p) { p.pc.close(); peers.delete(id); } }</script><script defer src='https://static.cloudflareinsights.com/beacon.min.js'></script></body></html>`;
     const out = rewriteGameHtml(input, 'gilla');
     assert.ok(out.includes('<base href="https://gillawebxr.pages.dev/">'));
     assert.ok(out.includes("img.crossOrigin = 'anonymous'; img.src = 'assets/tex/Gilla_LoadingSanta.jpg'"));
     assert.ok(out.includes('const LOCAL_PAGE = true;'));
     assert.ok(out.includes("room: ''"));
     assert.ok(out.includes(`.replace(/^"+|"+$/g, '').trim()`));
+    assert.ok(out.includes("'(OWNER)': ['#60a5fa', '#2563eb']"));
+    assert.ok(out.includes("t: 'smProfile'"));
+    assert.ok(out.includes('studymath_player_profile_v1'));
     assert.ok(out.includes('__unlockVoiceAudio'));
     assert.ok(out.includes('pendingCandidates'));
     assert.ok(out.includes("if (micStream) net.send({ t: 'mute', muted: micMuted });"));

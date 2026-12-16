@@ -8,10 +8,9 @@ import {
   EyeOff,
   ShieldAlert,
   Layers,
-  LogIn,
   User,
 } from 'lucide-react';
-import type { AuthUser } from '../contexts/AuthContext';
+import type { PlayerProfile } from '../utils/profileUtils';
 
 export type ActiveTab = 'games' | 'movies' | 'music' | 'soundboard' | 'tools';
 
@@ -21,8 +20,7 @@ interface NavbarProps {
   panicKey: string;
   onOpenCloak: () => void;
   onTriggerPanic: () => void;
-  user: AuthUser | null;
-  onOpenAuth: (mode: 'login' | 'signup') => void;
+  profile: PlayerProfile;
   onOpenProfile: () => void;
 }
 
@@ -40,10 +38,11 @@ export const Navbar: React.FC<NavbarProps> = ({
   panicKey,
   onOpenCloak,
   onTriggerPanic,
-  user,
-  onOpenAuth,
+  profile,
   onOpenProfile,
 }) => {
+  const displayLabel = profile.username || 'Profile';
+
   return (
     <header className="sticky top-0 z-40 h-16 bg-[#090b10]/90 backdrop-blur-md border-b border-white/[0.07]">
       <div className="max-w-[1440px] mx-auto h-full px-3 sm:px-6 flex items-center justify-between gap-2 sm:gap-4">
@@ -81,42 +80,36 @@ export const Navbar: React.FC<NavbarProps> = ({
           })}
         </nav>
 
-        {/* Zone 3: Account + Cloak + Primary Panic Action */}
+        {/* Zone 3: Player Profile + Cloak + Primary Panic Action */}
         <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-          {user ? (
-            <button
-              type="button"
-              onClick={onOpenProfile}
-              title={`Account: ${user.displayName} (@${user.username})`}
-              className="h-9 pl-1.5 pr-2.5 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] border border-white/[0.09] flex items-center gap-2 transition-colors max-w-[175px]"
-            >
-              <div className="w-6 h-6 rounded-full bg-indigo-600/30 border border-indigo-400/40 overflow-hidden flex items-center justify-center shrink-0">
-                {user.avatarUrl ? (
-                  <img src={user.avatarUrl} alt={user.displayName} className="w-full h-full object-cover" />
-                ) : (
-                  <User className="w-3.5 h-3.5 text-indigo-300" />
-                )}
-              </div>
-              <div className="hidden md:flex flex-col items-start min-w-0 leading-none">
-                {user.isOwner && (
-                  <span className="text-[9px] font-extrabold text-blue-400 tracking-wide">(OWNER)</span>
-                )}
-                <span className="text-xs font-bold text-white truncate max-w-[110px]">
-                  {user.displayName}
+          <button
+            type="button"
+            onClick={onOpenProfile}
+            title={profile.username ? `Profile: ${profile.username}` : 'Set username & profile picture'}
+            className="h-9 pl-1.5 pr-2.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] border border-white/[0.1] flex items-center gap-2 transition-colors max-w-[175px]"
+          >
+            <div className="w-6 h-6 rounded-full bg-indigo-600/30 border border-indigo-400/40 overflow-hidden flex items-center justify-center shrink-0">
+              {profile.avatarUrl ? (
+                <img
+                  src={profile.avatarUrl}
+                  alt={displayLabel}
+                  className="w-full h-full object-cover"
+                />
+              ) : (
+                <User className="w-3.5 h-3.5 text-indigo-300" />
+              )}
+            </div>
+            <div className="hidden sm:flex flex-col items-start min-w-0 leading-none">
+              {profile.isOwner && (
+                <span className="text-[9px] font-extrabold text-blue-400 tracking-wide">
+                  (OWNER)
                 </span>
-              </div>
-            </button>
-          ) : (
-            <button
-              type="button"
-              onClick={() => onOpenAuth('login')}
-              title="Sign In or Create Account"
-              className="h-9 px-2.5 sm:px-3 rounded-lg text-xs font-bold text-white bg-white/[0.07] hover:bg-white/[0.13] border border-white/[0.1] flex items-center gap-1.5 transition-colors"
-            >
-              <LogIn className="w-3.5 h-3.5 text-indigo-400" />
-              <span className="hidden sm:inline">Sign In</span>
-            </button>
-          )}
+              )}
+              <span className="text-xs font-bold text-white truncate max-w-[110px]">
+                {displayLabel}
+              </span>
+            </div>
+          </button>
 
           <button
             onClick={onOpenCloak}

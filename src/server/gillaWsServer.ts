@@ -6,15 +6,15 @@ import {
   createInitialRoomState,
   type GillaPlayerProfile,
 } from './gillaRoomManager.ts';
-import { OWNER_EMAIL, type AccountStore } from './accountStore.ts';
+import { isOwnerUsername, sanitizeUsername } from '../utils/profileUtils.ts';
 
 interface ClientMeta {
   playerId: number;
   deviceId: string;
   ws: WebSocket;
+  smUsername: string;
   isOwner: boolean;
   verifiedTitle: string;
-  verifiedName: string;
 }
 
 export const DEFAULT_ICE_SERVERS = [
@@ -71,23 +71,6 @@ const TARGETED_OR_RELAY_TYPES = new Set([
   'stretch',
 ]);
 
-function parseCookieHeader(cookieHeader: string | undefined): Record<string, string> {
-  const out: Record<string, string> = {};
-  if (!cookieHeader) return out;
-  for (const part of cookieHeader.split(';')) {
-    const eq = part.indexOf('=');
-    if (eq <= 0) continue;
-    const k = part.slice(0, eq).trim();
-    const v = part.slice(eq + 1).trim();
-    try {
-      out[k] = decodeURIComponent(v);
-    } catch {
-      out[k] = v;
-    }
-  }
-  return out;
-}
-
 function safeSend(ws: WebSocket, payload: unknown): void {
   if (ws.readyState === WebSocket.OPEN) {
     try {
@@ -114,7 +97,7 @@ function serializePeer(p: GillaPlayerProfile) {
   };
 }
 
-export function attachGillaWebSocketServer(httpServer: HttpServer, accountStore?: AccountStore) {
+export function attachGillaWebSocketServer(httpServer: HttpServer) {
   const manager = new GillaRoomManager();
   const clients = new Map<number, ClientMeta>();
 
@@ -143,29 +126,36 @@ export function attachGillaWebSocketServer(httpServer: HttpServer, accountStore?
     }
   };
 
-  const applyVerifiedIdentity = (
-    client: ClientMeta,
-    identity: { isOwner: boolean; displayName: string; username: string }
-  ) => {
-    const nextName = (identity.displayName || identity.username || '').trim().slice(0, 16);
-    client.isOwner = Boolean(identity.isOwner);
-    client.verifiedTitle = client.isOwner ? '(OWNER)' : '';
-    client.verifiedName = nextName;
+  const syncOwnerStatus = (client: ClientMeta, playerNameHint?: string, forceBroadcast = false) => {
+    const currentPlayer = manager.getPlayer(client.playerId);
+    const activeName =
+      playerNameHint !== undefined
+        ? playerNameHint.trim()
+        : currentPlayer?.name || '';
+    const nextOwner = isOwnerUsername(client.smUsername) || isOwnerUsername(activeName);
+    const nextTitle = nextOwner ? '(OWNER)' : '';
+    const changed = client.isOwner !== nextOwner || client.verifiedTitle !== nextTitle;
 
-    safeSend(client.ws, {
-      t: 'owner',
-      on: client.isOwner,
-      role: client.isOwner ? 'owner' : '',
-      title: client.verifiedTitle,
-      displayName: client.verifiedName,
-    });
+    client.isOwner = nextOwner;
+    client.verifiedTitle = nextTitle;
+
+    if (changed || forceBroadcast) {
+      safeSend(client.ws, {
+        t: 'owner',
+        on: client.isOwner,
+        role: client.isOwner ? 'owner' : '',
+        title: client.verifiedTitle,
+        displayName: client.smUsername || '',
+      });
+    }
 
     const room = manager.getPlayerRoom(client.playerId);
     const updated = manager.updatePlayerProfile(client.playerId, {
       title: client.verifiedTitle,
-      ...(client.verifiedName ? { name: client.verifiedName } : {}),
+      ...(client.smUsername ? { name: client.smUsername } : {}),
     });
-    if (room && updated) {
+
+    if (room && updated && (changed || forceBroadcast)) {
       broadcastToRoom(room.players.keys(), client.playerId, {
         t: 'profile',
         id: client.playerId,
@@ -190,9 +180,15 @@ export function attachGillaWebSocketServer(httpServer: HttpServer, accountStore?
       mon?: unknown;
     }
   ) => {
+    const incomingName = typeof profileData?.name === 'string' ? profileData.name : '';
+    const isOwner = isOwnerUsername(client.smUsername) || isOwnerUsername(incomingName);
+    client.isOwner = isOwner;
+    client.verifiedTitle = isOwner ? '(OWNER)' : '';
+
     const result = manager.joinRoom(client.playerId, requestedRoom, {
       deviceId: client.deviceId,
       ...profileData,
+      ...(client.smUsername && !incomingName ? { name: client.smUsername } : {}),
       title: client.verifiedTitle,
     });
 
@@ -229,15 +225,13 @@ export function attachGillaWebSocketServer(httpServer: HttpServer, accountStore?
       state: createInitialRoomState(result.room.doors),
     });
 
-    if (client.isOwner) {
-      safeSend(client.ws, {
-        t: 'owner',
-        on: true,
-        role: 'owner',
-        title: '(OWNER)',
-        displayName: client.verifiedName,
-      });
-    }
+    safeSend(client.ws, {
+      t: 'owner',
+      on: client.isOwner,
+      role: client.isOwner ? 'owner' : '',
+      title: client.verifiedTitle,
+      displayName: client.smUsername || '',
+    });
 
     // Push fresh public room list & online count immediately
     broadcastPongSummary();
@@ -260,37 +254,18 @@ export function attachGillaWebSocketServer(httpServer: HttpServer, accountStore?
   wss.on('connection', (ws, req) => {
     const parsed = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
     const deviceId = parsed.searchParams.get('d') || '';
+    const initialUsername = sanitizeUsername(parsed.searchParams.get('u') || '');
+    const initialOwner = isOwnerUsername(initialUsername);
     const playerId = manager.allocatePlayerId();
     const client: ClientMeta = {
       playerId,
       deviceId,
       ws,
-      isOwner: false,
-      verifiedTitle: '',
-      verifiedName: '',
+      smUsername: initialUsername,
+      isOwner: initialOwner,
+      verifiedTitle: initialOwner ? '(OWNER)' : '',
     };
     clients.set(playerId, client);
-
-    // Check HttpOnly session cookie or ?ticket= on upgrade for verified StudyMath identity
-    if (accountStore) {
-      const cookies = parseCookieHeader(req.headers.cookie);
-      const ticketParam = parsed.searchParams.get('ticket');
-      if (ticketParam) {
-        const verified = accountStore.verifyGillaTicket(ticketParam);
-        if (verified) {
-          applyVerifiedIdentity(client, verified);
-        }
-      } else if (cookies.sm_session) {
-        const acc = accountStore.getAccountBySessionToken(cookies.sm_session);
-        if (acc) {
-          applyVerifiedIdentity(client, {
-            isOwner: acc.email === OWNER_EMAIL,
-            displayName: acc.displayName,
-            username: acc.username,
-          });
-        }
-      }
-    }
 
     // Send account handshake so Gilla initializes local save state cleanly
     const account = manager.getOrCreateAccount(deviceId);
@@ -323,6 +298,12 @@ export function attachGillaWebSocketServer(httpServer: HttpServer, accountStore?
       if (!type) return;
 
       switch (type) {
+        case 'smProfile': {
+          client.smUsername = sanitizeUsername(msg.username);
+          syncOwnerStatus(client, client.smUsername, true);
+          break;
+        }
+
         case 'hello': {
           handleJoinOrSwitchRoom(client, msg.room, {
             name: msg.name,
@@ -362,13 +343,28 @@ export function attachGillaWebSocketServer(httpServer: HttpServer, accountStore?
         }
 
         case 'profile': {
+          const nextOwner = isOwnerUsername(client.smUsername) || isOwnerUsername(msg.name);
+          const ownerChanged = client.isOwner !== nextOwner;
+          client.isOwner = nextOwner;
+          client.verifiedTitle = nextOwner ? '(OWNER)' : '';
+
           const updated = manager.updatePlayerProfile(playerId, {
             name: msg.name,
             color: msg.color,
             lv: msg.lv,
             cos: msg.cos,
             mon: msg.mon,
+            title: client.verifiedTitle,
           });
+          if (ownerChanged) {
+            safeSend(client.ws, {
+              t: 'owner',
+              on: client.isOwner,
+              role: client.isOwner ? 'owner' : '',
+              title: client.verifiedTitle,
+              displayName: client.smUsername || '',
+            });
+          }
           const room = manager.getPlayerRoom(playerId);
           if (updated && room) {
             broadcastToRoom(room.players.keys(), playerId, {
@@ -424,16 +420,6 @@ export function attachGillaWebSocketServer(httpServer: HttpServer, accountStore?
               from: playerId,
               data: msg.data,
             });
-          }
-          break;
-        }
-
-        case 'auth': {
-          if (accountStore && typeof msg.ticket === 'string') {
-            const verified = accountStore.verifyGillaTicket(msg.ticket);
-            if (verified) {
-              applyVerifiedIdentity(client, verified);
-            }
           }
           break;
         }

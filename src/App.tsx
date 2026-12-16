@@ -8,9 +8,8 @@ import { MusicHub } from './components/MusicHub';
 import { MoviesHub } from './components/MoviesHub';
 import { CloakModal } from './components/CloakModal';
 import { FakeDisguiseScreen } from './components/FakeDisguiseScreen';
-import { AuthModal } from './components/AuthModal';
 import { ProfileModal } from './components/ProfileModal';
-import { useAuth } from './contexts/AuthContext';
+import { useProfile } from './contexts/ProfileContext';
 import { applyTabCloak } from './utils/cloakManager';
 import {
   GAME_CATEGORIES,
@@ -30,9 +29,7 @@ const PANIC_ACTION_STORAGE = 'studymath_panic_action';
 const PAGE_SIZE = 60;
 
 export default function App() {
-  const { user, getGillaTicket } = useAuth();
-  const [authModalOpen, setAuthModalOpen] = useState(false);
-  const [authModalMode, setAuthModalMode] = useState<'login' | 'signup'>('login');
+  const { profile } = useProfile();
   const [profileModalOpen, setProfileModalOpen] = useState(false);
   const [activeTab, setActiveTab] = useState<ActiveTab>('games');
   const [catalog, setCatalog] = useState<CatalogPayload | null>(null);
@@ -237,11 +234,7 @@ export default function App() {
         panicKey={panicKey}
         onOpenCloak={() => setIsCloakOpen(true)}
         onTriggerPanic={handleTriggerPanic}
-        user={user}
-        onOpenAuth={(mode) => {
-          setAuthModalMode(mode);
-          setAuthModalOpen(true);
-        }}
+        profile={profile}
         onOpenProfile={() => setProfileModalOpen(true)}
       />
 
@@ -524,13 +517,7 @@ export default function App() {
         isFavorite={activeItem ? favoriteSet.has(activeItem.id) : false}
         onToggleFavorite={handleToggleFavorite}
         onClose={() => setActiveItem(null)}
-        getGillaTicket={getGillaTicket}
-      />
-
-      <AuthModal
-        isOpen={authModalOpen}
-        initialMode={authModalMode}
-        onClose={() => setAuthModalOpen(false)}
+        profile={profile}
       />
 
       <ProfileModal
