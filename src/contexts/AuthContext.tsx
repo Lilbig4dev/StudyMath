@@ -16,6 +16,9 @@ export interface AuthUser {
   avatarUrl: string;
   isOwner: boolean;
   createdAt: string;
+  authProvider?: 'password' | 'google' | 'both';
+  deviceLockEnabled?: boolean;
+  isDeviceBound?: boolean;
 }
 
 interface SignupPayload {
@@ -51,6 +54,30 @@ interface AuthContextValue {
 
 interface ApiErrorResponse {
   error?: string;
+}
+
+const DEVICE_ID_KEY = 'studymath_device_id_v1';
+
+function getOrCreateDeviceId(): string {
+  try {
+    const existing = localStorage.getItem(DEVICE_ID_KEY);
+
+    if (existing && existing.length >= 16) {
+      return existing;
+    }
+
+    const bytes = new Uint8Array(24);
+    crypto.getRandomValues(bytes);
+
+    const id = Array.from(bytes, (b) =>
+      b.toString(16).padStart(2, '0')
+    ).join('');
+
+    localStorage.setItem(DEVICE_ID_KEY, id);
+    return id;
+  } catch {
+    return 'fallback-device-session';
+  }
 }
 
 class ApiResponseError extends Error {
@@ -98,11 +125,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({
   const [loading, setLoading] = useState(true);
 
   const tokenRef = useRef<string | null>(null);
+  const deviceIdRef = useRef<string>(getOrCreateDeviceId());
 
   const authHeaders = useCallback((): Record<string, string> => {
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
       'X-Requested-With': 'StudyMath',
+      'X-Device-Id': deviceIdRef.current,
     };
 
     if (tokenRef.current) {
@@ -120,6 +149,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({
       credentials: 'include',
       headers: {
         'X-Requested-With': 'StudyMath',
+        'X-Device-Id': deviceIdRef.current,
       },
     })
       .then(async (res) => {
@@ -160,7 +190,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({
           method: 'POST',
           credentials: 'include',
           headers: authHeaders(),
-          body: JSON.stringify(payload),
+          body: JSON.stringify({
+            ...payload,
+            deviceId: deviceIdRef.current,
+          }),
         });
 
         const data = await readApiJson<
@@ -188,7 +221,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({
           ok: false,
           error: requestError(
             error,
-            'Network error while creating account. Check your connection and API server.'
+            'Network error while creating account.'
           ),
         };
       }
@@ -204,7 +237,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({
           method: 'POST',
           credentials: 'include',
           headers: authHeaders(),
-          body: JSON.stringify({ identifier, password }),
+          body: JSON.stringify({
+            identifier,
+            password,
+            deviceId: deviceIdRef.current,
+          }),
         });
 
         const data = await readApiJson<
@@ -232,7 +269,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({
           ok: false,
           error: requestError(
             error,
-            'Network error while signing in. Check your connection and API server.'
+            'Network error while signing in.'
           ),
         };
       }
