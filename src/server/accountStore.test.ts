@@ -25,7 +25,6 @@ describe('AccountStore', () => {
         username: 'xX_Cool Guy!_99',
         displayName: 'Cool Guy',
         avatarUrl: 'https://example.com/avatar.png',
-        deviceId: 'device-alpha',
       });
       assert.equal(res.ok, true);
       if (!res.ok) return;
@@ -35,14 +34,13 @@ describe('AccountStore', () => {
 
       // Reload from disk and verify session + login still work
       const reloaded = new AccountStore(filePath);
-      const fromSession = reloaded.getAccountBySessionToken(res.token, 'device-alpha');
+      const fromSession = reloaded.getAccountBySessionToken(res.token);
       assert.ok(fromSession);
       assert.equal(fromSession.username, 'xX_Cool Guy!_99');
 
       const loginRes = reloaded.login({
         identifier: 'player1@example.com',
         password: 'password123',
-        deviceId: 'device-alpha',
       });
       assert.equal(loginRes.ok, true);
     } finally {
@@ -50,7 +48,7 @@ describe('AccountStore', () => {
     }
   });
 
-  it('automatically enables device lock and owner status for tonyenhert1@gmail.com and blocks other devices', () => {
+  it('grants owner status for tonyenhert1@gmail.com across devices while enforcing password authentication', () => {
     const { store, cleanup } = createTempStore();
     try {
       const signupRes = store.signup({
@@ -58,40 +56,33 @@ describe('AccountStore', () => {
         password: 'OwnerPassword123!',
         username: 'Tony Owner',
         displayName: 'Tony',
-        deviceId: 'tonys-phone-device-id',
       });
       assert.equal(signupRes.ok, true);
       if (!signupRes.ok) return;
       assert.equal(signupRes.user.isOwner, true);
-      assert.equal(signupRes.user.deviceLockEnabled, true);
-      assert.equal(signupRes.user.isDeviceBound, true);
 
-      // Another device trying to sign into tonyenhert1@gmail.com MUST be blocked even with the exact password
-      const intruderLogin = store.login({
+      // Wrong password must fail
+      const badPass = store.login({
         identifier: OWNER_EMAIL,
-        password: 'OwnerPassword123!',
-        deviceId: 'someone-elses-device',
+        password: 'WrongPassword!',
       });
-      assert.equal(intruderLogin.ok, false);
-      if (!intruderLogin.ok) {
-        assert.equal(intruderLogin.status, 403);
-        assert.match(intruderLogin.error, /locked to its registered device/i);
+      assert.equal(badPass.ok, false);
+      if (!badPass.ok) {
+        assert.equal(badPass.status, 401);
       }
 
-      // Another device trying to re-register tonyenhert1@gmail.com MUST be blocked
-      const intruderSignup = store.signup({
+      // Duplicate signup on the same email must fail
+      const dupSignup = store.signup({
         email: OWNER_EMAIL,
         password: 'AnotherPassword123!',
         username: 'FakeTony',
-        deviceId: 'someone-elses-device',
       });
-      assert.equal(intruderSignup.ok, false);
+      assert.equal(dupSignup.ok, false);
 
-      // Tony's own device CAN sign back in
+      // Correct password works from any device
       const ownerLogin = store.login({
         identifier: OWNER_EMAIL,
         password: 'OwnerPassword123!',
-        deviceId: 'tonys-phone-device-id',
       });
       assert.equal(ownerLogin.ok, true);
       if (ownerLogin.ok) {
@@ -99,7 +90,7 @@ describe('AccountStore', () => {
       }
 
       // Gilla ticket verifies owner status strictly server-side
-      const acc = store.getAccountBySessionToken(signupRes.token, 'tonys-phone-device-id');
+      const acc = store.getAccountBySessionToken(signupRes.token);
       assert.ok(acc);
       const { ticket } = store.createGillaTicket(acc);
       const verified = store.verifyGillaTicket(ticket);

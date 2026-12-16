@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect } from 'react';
 import { X, Eye, EyeOff, Upload, ShieldCheck, Lock, User, Mail, Image as ImageIcon } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 
@@ -32,11 +32,7 @@ async function compressImageFileToDataUrl(file: File): Promise<string> {
         const h = img.height * scale;
         ctx.drawImage(img, (size - w) / 2, (size - h) / 2, w, h);
         const webp = canvas.toDataURL('image/webp', 0.82);
-        if (webp.startsWith('data:image/webp')) {
-          resolve(webp);
-        } else {
-          resolve(canvas.toDataURL('image/jpeg', 0.82));
-        }
+        resolve(webp.startsWith('data:image/webp') ? webp : canvas.toDataURL('image/jpeg', 0.82));
       };
       img.src = String(reader.result || '');
     };
@@ -44,24 +40,8 @@ async function compressImageFileToDataUrl(file: File): Promise<string> {
   });
 }
 
-declare global {
-  interface Window {
-    google?: {
-      accounts?: {
-        id?: {
-          initialize: (opts: {
-            client_id: string;
-            callback: (res: { credential?: string }) => void;
-          }) => void;
-          renderButton: (el: HTMLElement, opts: Record<string, unknown>) => void;
-        };
-      };
-    };
-  }
-}
-
 export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, initialMode = 'login', onClose }) => {
-  const { signup, login, loginWithGoogleCredential, googleClientId } = useAuth();
+  const { signup, login } = useAuth();
   const [mode, setMode] = useState<'login' | 'signup'>(initialMode);
   const [email, setEmail] = useState('');
   const [identifier, setIdentifier] = useState('');
@@ -70,64 +50,15 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, initialMode = 'log
   const [username, setUsername] = useState('');
   const [displayName, setDisplayName] = useState('');
   const [avatarUrl, setAvatarUrl] = useState('');
-  const [deviceLockEnabled, setDeviceLockEnabled] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [googleNotice, setGoogleNotice] = useState<string | null>(null);
-  const googleBtnRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (isOpen) {
       setMode(initialMode);
       setError(null);
-      setGoogleNotice(null);
     }
   }, [isOpen, initialMode]);
-
-  useEffect(() => {
-    if (!isOpen || !googleClientId) return;
-    let cancelled = false;
-    const renderGoogle = () => {
-      if (cancelled || !googleBtnRef.current || !window.google?.accounts?.id) return;
-      googleBtnRef.current.innerHTML = '';
-      window.google.accounts.id.initialize({
-        client_id: googleClientId,
-        callback: async (res) => {
-          if (!res.credential) return;
-          setError(null);
-          setSubmitting(true);
-          const result = await loginWithGoogleCredential(res.credential);
-          setSubmitting(false);
-          if (result.ok) {
-            onClose();
-          } else {
-            setError(result.error || 'Google sign-in failed.');
-          }
-        },
-      });
-      window.google.accounts.id.renderButton(googleBtnRef.current, {
-        theme: 'filled_black',
-        size: 'large',
-        width: 360,
-        text: mode === 'signup' ? 'signup_with' : 'continue_with',
-        shape: 'rectangular',
-      });
-    };
-
-    if (window.google?.accounts?.id) {
-      renderGoogle();
-    } else {
-      const script = document.createElement('script');
-      script.src = 'https://accounts.google.com/gsi/client';
-      script.async = true;
-      script.defer = true;
-      script.onload = renderGoogle;
-      document.head.appendChild(script);
-    }
-    return () => {
-      cancelled = true;
-    };
-  }, [isOpen, googleClientId, mode, loginWithGoogleCredential, onClose]);
 
   if (!isOpen) return null;
 
@@ -157,7 +88,6 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, initialMode = 'log
           username,
           displayName: displayName.trim() || username.trim(),
           avatarUrl: avatarUrl.trim(),
-          deviceLockEnabled: isOwnerEmailTyped ? true : deviceLockEnabled,
         });
         if (res.ok) {
           onClose();
@@ -192,7 +122,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, initialMode = 'log
               {mode === 'signup' ? 'Create Account' : 'Sign In'}
             </h2>
             <p className="text-xs text-slate-400">
-              Save your profile, display name, and Gilla rank across sessions.
+              Save your profile, display name, and Gilla rank across devices.
             </p>
           </div>
           <button
@@ -236,53 +166,6 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, initialMode = 'log
         </div>
 
         <div className="p-6 space-y-4">
-          {/* Google Sign-In Button */}
-          {googleClientId ? (
-            <div ref={googleBtnRef} className="flex justify-center" />
-          ) : (
-            <button
-              type="button"
-              onClick={() =>
-                setGoogleNotice(
-                  'To enable Continue with Google, add a Google OAuth Web Client ID to GOOGLE_CLIENT_ID in your app Secrets. Email + Password Sign Up and Sign In below work right now with full device lock.'
-                )
-              }
-              className="w-full h-10 rounded-xl bg-white hover:bg-slate-100 text-slate-900 font-bold text-xs flex items-center justify-center gap-2.5 transition-colors shadow-sm"
-            >
-              <svg className="w-4 h-4" viewBox="0 0 24 24" aria-hidden="true">
-                <path
-                  fill="#4285F4"
-                  d="M23.49 12.27c0-.79-.07-1.54-.2-2.27H12v4.3h6.45c-.28 1.49-1.12 2.75-2.38 3.6v2.99h3.85c2.25-2.07 3.57-5.12 3.57-8.62z"
-                />
-                <path
-                  fill="#34A853"
-                  d="M12 24c3.24 0 5.95-1.07 7.93-2.91l-3.85-2.99c-1.07.72-2.44 1.15-4.08 1.15-3.14 0-5.8-2.12-6.75-4.97H1.27v3.08C3.24 21.27 7.3 24 12 24z"
-                />
-                <path
-                  fill="#FBBC05"
-                  d="M5.25 14.28A7.2 7.2 0 0 1 4.87 12c0-.79.14-1.56.38-2.28V6.64H1.27A11.98 11.98 0 0 0 0 12c0 1.94.46 3.77 1.27 5.36l3.98-3.08z"
-                />
-                <path
-                  fill="#EA4335"
-                  d="M12 4.75c1.76 0 3.34.61 4.59 1.8l3.44-3.44C17.95 1.19 15.24 0 12 0 7.3 0 3.24 2.73 1.27 6.64l3.98 3.08c.95-2.85 3.61-4.97 6.75-4.97z"
-                />
-              </svg>
-              <span>Continue with Google</span>
-            </button>
-          )}
-
-          {googleNotice && (
-            <div className="p-3 rounded-xl bg-blue-950/40 border border-blue-500/30 text-xs text-blue-200 leading-relaxed">
-              {googleNotice}
-            </div>
-          )}
-
-          <div className="flex items-center gap-3 text-[11px] text-slate-500">
-            <div className="h-px flex-1 bg-white/[0.08]" />
-            <span>or use email &amp; password</span>
-            <div className="h-px flex-1 bg-white/[0.08]" />
-          </div>
-
           {error && (
             <div className="p-3 rounded-xl bg-rose-950/50 border border-rose-500/40 text-xs text-rose-200 font-medium">
               {error}
@@ -386,7 +269,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, initialMode = 'log
                   {isOwnerEmailTyped && (
                     <p className="text-[11px] text-blue-400 mt-1 flex items-center gap-1 font-semibold">
                       <ShieldCheck className="w-3.5 h-3.5" />
-                      <span>Owner email detected — unlocks blue (OWNER) tag, Mod Menu &amp; auto Device Lock!</span>
+                      <span>Owner email detected — unlocks blue (OWNER) tag &amp; Mod Menu in Gilla!</span>
                     </p>
                   )}
                 </div>
@@ -437,21 +320,6 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, initialMode = 'log
                 </button>
               </div>
             </div>
-
-            {mode === 'signup' && (
-              <label className="flex items-start gap-2.5 p-2.5 rounded-xl bg-[#090b10] border border-white/[0.07] cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={isOwnerEmailTyped ? true : deviceLockEnabled}
-                  disabled={isOwnerEmailTyped}
-                  onChange={(e) => setDeviceLockEnabled(e.target.checked)}
-                  className="mt-0.5 rounded accent-indigo-600"
-                />
-                <span className="text-[11px] text-slate-300 leading-relaxed">
-                  <strong className="text-white">Lock account to this device</strong> — blocks anyone else from signing into your email on another device.
-                </span>
-              </label>
-            )}
 
             <button
               type="submit"

@@ -42,7 +42,6 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({ isOpen, onClose }) =
   const [username, setUsername] = useState('');
   const [displayName, setDisplayName] = useState('');
   const [avatarUrl, setAvatarUrl] = useState('');
-  const [deviceLockEnabled, setDeviceLockEnabled] = useState(true);
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [saving, setSaving] = useState(false);
@@ -54,7 +53,6 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({ isOpen, onClose }) =
       setUsername(user.username);
       setDisplayName(user.displayName);
       setAvatarUrl(user.avatarUrl);
-      setDeviceLockEnabled(user.deviceLockEnabled);
       setCurrentPassword('');
       setNewPassword('');
       setError(null);
@@ -85,7 +83,6 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({ isOpen, onClose }) =
       username: username.trim(),
       displayName: displayName.trim() || username.trim(),
       avatarUrl: avatarUrl.trim(),
-      deviceLockEnabled,
       ...(newPassword ? { currentPassword, newPassword } : {}),
     });
     setSaving(false);
@@ -227,19 +224,6 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({ isOpen, onClose }) =
           <div className="text-xs text-slate-400">
             Signed in as <span className="text-slate-200 font-medium">{user.email}</span>
           </div>
-
-          {/* Device Lock Status */}
-          <label className="flex items-start gap-2.5 p-3 rounded-xl bg-[#090b10] border border-white/[0.07] cursor-pointer">
-            <input
-              type="checkbox"
-              checked={deviceLockEnabled}
-              onChange={(e) => setDeviceLockEnabled(e.target.checked)}
-              className="mt-0.5 rounded accent-indigo-600"
-            />
-            <span className="text-[11px] text-slate-300 leading-relaxed">
-              <strong className="text-white">Device Lock {deviceLockEnabled ? '(Active on this device)' : '(Off)'}</strong> — prevents other devices from signing into this email.
-            </span>
-          </label>
 
           {/* Optional Password Update */}
           <div className="space-y-2 pt-1 border-t border-white/[0.07]">

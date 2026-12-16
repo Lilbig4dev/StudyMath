@@ -6,9 +6,6 @@ export interface AuthUser {
   username: string;
   displayName: string;
   avatarUrl: string;
-  authProvider: 'password' | 'google' | 'both';
-  deviceLockEnabled: boolean;
-  isDeviceBound: boolean;
   isOwner: boolean;
   createdAt: string;
 }
@@ -19,14 +16,12 @@ interface SignupPayload {
   username: string;
   displayName?: string;
   avatarUrl?: string;
-  deviceLockEnabled?: boolean;
 }
 
 interface UpdateProfilePayload {
   username?: string;
   displayName?: string;
   avatarUrl?: string;
-  deviceLockEnabled?: boolean;
   currentPassword?: string;
   newPassword?: string;
 }
@@ -39,29 +34,11 @@ interface AuthResult {
 interface AuthContextValue {
   user: AuthUser | null;
   loading: boolean;
-  googleClientId: string;
   signup: (payload: SignupPayload) => Promise<AuthResult>;
   login: (identifier: string, password: string) => Promise<AuthResult>;
-  loginWithGoogleCredential: (credential: string) => Promise<AuthResult>;
   updateProfile: (payload: UpdateProfilePayload) => Promise<AuthResult>;
   logout: () => Promise<void>;
   getGillaTicket: () => Promise<string | null>;
-}
-
-const DEVICE_ID_KEY = 'studymath_device_id_v1';
-
-function getOrCreateDeviceId(): string {
-  try {
-    const existing = localStorage.getItem(DEVICE_ID_KEY);
-    if (existing && existing.length >= 16) return existing;
-    const bytes = new Uint8Array(24);
-    crypto.getRandomValues(bytes);
-    const id = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
-    localStorage.setItem(DEVICE_ID_KEY, id);
-    return id;
-  } catch {
-    return 'fallback-device-session';
-  }
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
@@ -69,15 +46,12 @@ const AuthContext = createContext<AuthContextValue | null>(null);
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [user, setUser] = useState<AuthUser | null>(null);
   const [loading, setLoading] = useState(true);
-  const [googleClientId, setGoogleClientId] = useState('');
   const tokenRef = useRef<string | null>(null);
-  const deviceIdRef = useRef<string>(getOrCreateDeviceId());
 
   const authHeaders = useCallback((): Record<string, string> => {
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
       'X-Requested-With': 'StudyMath',
-      'X-Device-Id': deviceIdRef.current,
     };
     if (tokenRef.current) {
       headers.Authorization = `Bearer ${tokenRef.current}`;
@@ -87,17 +61,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   useEffect(() => {
     let cancelled = false;
-    Promise.all([
-      fetch('/api/auth/me', {
-        credentials: 'include',
-        headers: { 'X-Device-Id': deviceIdRef.current },
-      }).then((r) => (r.ok ? r.json() : { user: null })),
-      fetch('/api/auth/config').then((r) => (r.ok ? r.json() : { googleClientId: '' })),
-    ])
-      .then(([meData, cfgData]) => {
-        if (cancelled) return;
-        setUser((meData as { user?: AuthUser | null }).user || null);
-        setGoogleClientId(String((cfgData as { googleClientId?: string }).googleClientId || ''));
+    fetch('/api/auth/me', { credentials: 'include' })
+      .then((r) => (r.ok ? r.json() : { user: null }))
+      .then((meData) => {
+        if (!cancelled) {
+          setUser((meData as { user?: AuthUser | null }).user || null);
+        }
       })
       .catch(() => {
         if (!cancelled) setUser(null);
@@ -117,7 +86,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           method: 'POST',
           credentials: 'include',
           headers: authHeaders(),
-          body: JSON.stringify({ ...payload, deviceId: deviceIdRef.current }),
+          body: JSON.stringify(payload),
         });
         const data = (await res.json()) as { user?: AuthUser; token?: string; error?: string };
         if (!res.ok || !data.user) {
@@ -140,7 +109,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           method: 'POST',
           credentials: 'include',
           headers: authHeaders(),
-          body: JSON.stringify({ identifier, password, deviceId: deviceIdRef.current }),
+          body: JSON.stringify({ identifier, password }),
         });
         const data = (await res.json()) as { user?: AuthUser; token?: string; error?: string };
         if (!res.ok || !data.user) {
@@ -151,29 +120,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         return { ok: true };
       } catch {
         return { ok: false, error: 'Network error while signing in.' };
-      }
-    },
-    [authHeaders]
-  );
-
-  const loginWithGoogleCredential = useCallback(
-    async (credential: string): Promise<AuthResult> => {
-      try {
-        const res = await fetch('/api/auth/google', {
-          method: 'POST',
-          credentials: 'include',
-          headers: authHeaders(),
-          body: JSON.stringify({ credential, deviceId: deviceIdRef.current }),
-        });
-        const data = (await res.json()) as { user?: AuthUser; token?: string; error?: string };
-        if (!res.ok || !data.user) {
-          return { ok: false, error: data.error || 'Google sign-in failed.' };
-        }
-        if (data.token) tokenRef.current = data.token;
-        setUser(data.user);
-        return { ok: true };
-      } catch {
-        return { ok: false, error: 'Network error during Google sign-in.' };
       }
     },
     [authHeaders]
@@ -235,10 +181,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       value={{
         user,
         loading,
-        googleClientId,
         signup,
         login,
-        loginWithGoogleCredential,
         updateProfile,
         logout,
         getGillaTicket,

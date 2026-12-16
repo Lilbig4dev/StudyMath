@@ -14,10 +14,7 @@ export interface StoredAccount {
   usernameLower: string;
   displayName: string;
   avatarUrl: string;
-  passwordHash: string | null;
-  authProvider: 'password' | 'google' | 'both';
-  deviceLockEnabled: boolean;
-  lockedDeviceHash: string | null;
+  passwordHash: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -25,7 +22,6 @@ export interface StoredAccount {
 export interface StoredSession {
   tokenHash: string;
   userId: string;
-  deviceHash: string;
   expiresAt: number;
 }
 
@@ -35,9 +31,6 @@ export interface PublicAccount {
   username: string;
   displayName: string;
   avatarUrl: string;
-  authProvider: 'password' | 'google' | 'both';
-  deviceLockEnabled: boolean;
-  isDeviceBound: boolean;
   isOwner: boolean;
   createdAt: string;
 }
@@ -70,11 +63,10 @@ export function isValidEmail(email: string): boolean {
  * and bounding length cleanly.
  */
 export function sanitizeUsername(raw: unknown): string {
-  const cleaned = String(raw ?? '')
+  return String(raw ?? '')
     .replace(/[\u0000-\u001f\u007f]/g, '')
     .trim()
     .slice(0, 24);
-  return cleaned;
 }
 
 export function sanitizeDisplayName(raw: unknown, fallback: string): string {
@@ -89,7 +81,7 @@ export function sanitizeDisplayName(raw: unknown, fallback: string): string {
  * Strictly validates avatar URLs:
  * - empty string (clear avatar)
  * - safe base64 PNG/JPEG/WebP/GIF data URL up to ~180 KB
- * - safe HTTPS URL (blocks javascript:, data:text/html, data:image/svg+xml, private IPs)
+ * - safe HTTPS URL (blocks javascript:, data:text/html, data:image/svg+xml, non-HTTPS)
  */
 export function validateAvatarUrl(raw: unknown): { ok: true; value: string } | { ok: false; error: string } {
   const val = String(raw ?? '').trim();
@@ -129,7 +121,7 @@ export function hashPassword(password: string): string {
   return `scrypt$${salt}$${derived}`;
 }
 
-export function verifyPassword(password: string, storedHash: string | null): boolean {
+export function verifyPassword(password: string, storedHash: string | null | undefined): boolean {
   if (!storedHash) return false;
   const parts = storedHash.split('$');
   if (parts.length !== 3 || parts[0] !== 'scrypt') return false;
@@ -148,12 +140,6 @@ export function hashOpaqueToken(token: string): string {
   return crypto.createHash('sha256').update(token).digest('hex');
 }
 
-export function hashDeviceId(rawDeviceId: unknown): string {
-  const cleaned = String(rawDeviceId ?? '').trim().slice(0, 160);
-  if (!cleaned) return '';
-  return crypto.createHash('sha256').update(`studymath-device-lock-v1:${cleaned}`).digest('hex');
-}
-
 export function toPublicAccount(acc: StoredAccount): PublicAccount {
   return {
     id: acc.id,
@@ -161,9 +147,6 @@ export function toPublicAccount(acc: StoredAccount): PublicAccount {
     username: acc.username,
     displayName: acc.displayName,
     avatarUrl: acc.avatarUrl,
-    authProvider: acc.authProvider,
-    deviceLockEnabled: acc.deviceLockEnabled,
-    isDeviceBound: Boolean(acc.lockedDeviceHash),
     isOwner: acc.email === OWNER_EMAIL,
     createdAt: acc.createdAt,
   };
@@ -188,15 +171,29 @@ export class AccountStore {
       const now = Date.now();
       if (Array.isArray(parsed.accounts)) {
         for (const acc of parsed.accounts) {
-          if (acc && typeof acc.id === 'string' && typeof acc.email === 'string') {
-            this.accounts.set(acc.id, acc);
+          if (acc && typeof acc.id === 'string' && typeof acc.email === 'string' && typeof acc.passwordHash === 'string') {
+            this.accounts.set(acc.id, {
+              id: acc.id,
+              email: normalizeEmail(acc.email),
+              username: acc.username,
+              usernameLower: acc.usernameLower || sanitizeUsername(acc.username).toLowerCase(),
+              displayName: acc.displayName || acc.username,
+              avatarUrl: acc.avatarUrl || '',
+              passwordHash: acc.passwordHash,
+              createdAt: acc.createdAt || new Date().toISOString(),
+              updatedAt: acc.updatedAt || new Date().toISOString(),
+            });
           }
         }
       }
       if (Array.isArray(parsed.sessions)) {
         for (const sess of parsed.sessions) {
           if (sess && typeof sess.tokenHash === 'string' && sess.expiresAt > now) {
-            this.sessions.set(sess.tokenHash, sess);
+            this.sessions.set(sess.tokenHash, {
+              tokenHash: sess.tokenHash,
+              userId: sess.userId,
+              expiresAt: sess.expiresAt,
+            });
           }
         }
       }
@@ -213,7 +210,7 @@ export class AccountStore {
       if (sess.expiresAt <= now) this.sessions.delete(key);
     }
     const payload: StoreFileShape = {
-      version: 1,
+      version: 2,
       accounts: [...this.accounts.values()],
       sessions: [...this.sessions.values()],
     };
@@ -239,30 +236,16 @@ export class AccountStore {
     return undefined;
   }
 
-  private issueSession(account: StoredAccount, deviceHash: string): string {
+  private issueSession(account: StoredAccount): string {
     const token = crypto.randomBytes(32).toString('base64url');
     const tokenHash = hashOpaqueToken(token);
     this.sessions.set(tokenHash, {
       tokenHash,
       userId: account.id,
-      deviceHash,
       expiresAt: Date.now() + SESSION_TTL_MS,
     });
     this.persist();
     return token;
-  }
-
-  private checkDeviceLock(account: StoredAccount, deviceHash: string): { ok: true } | { ok: false; error: string } {
-    if (!deviceHash) {
-      return { ok: false, error: 'Missing device identifier. Please refresh and try again.' };
-    }
-    if (account.deviceLockEnabled && account.lockedDeviceHash && account.lockedDeviceHash !== deviceHash) {
-      return {
-        ok: false,
-        error: 'This account is locked to its registered device and cannot be signed into from another device.',
-      };
-    }
-    return { ok: true };
   }
 
   signup(input: {
@@ -271,8 +254,6 @@ export class AccountStore {
     username: unknown;
     displayName?: unknown;
     avatarUrl?: unknown;
-    deviceLockEnabled?: unknown;
-    deviceId: unknown;
   }): { ok: true; user: PublicAccount; token: string } | { ok: false; status: number; error: string } {
     const email = normalizeEmail(input.email);
     if (!isValidEmail(email)) {
@@ -289,20 +270,7 @@ export class AccountStore {
       return { ok: false, status: 400, error: 'Please enter a username.' };
     }
 
-    const deviceHash = hashDeviceId(input.deviceId);
-    if (!deviceHash) {
-      return { ok: false, status: 400, error: 'Could not verify your device. Please reload and try again.' };
-    }
-
-    const existingEmail = this.findByEmail(email);
-    if (existingEmail) {
-      if (existingEmail.deviceLockEnabled && existingEmail.lockedDeviceHash && existingEmail.lockedDeviceHash !== deviceHash) {
-        return {
-          ok: false,
-          status: 403,
-          error: 'This email is already registered and locked to another device.',
-        };
-      }
+    if (this.findByEmail(email)) {
       return { ok: false, status: 409, error: 'An account with this email already exists. Please sign in instead.' };
     }
 
@@ -315,8 +283,6 @@ export class AccountStore {
       return { ok: false, status: 400, error: avatarCheck.error };
     }
 
-    const isOwner = email === OWNER_EMAIL;
-    const deviceLockEnabled = isOwner ? true : Boolean(input.deviceLockEnabled);
     const nowIso = new Date().toISOString();
     const displayName = sanitizeDisplayName(input.displayName, username);
 
@@ -328,132 +294,36 @@ export class AccountStore {
       displayName,
       avatarUrl: avatarCheck.value,
       passwordHash: hashPassword(password),
-      authProvider: 'password',
-      deviceLockEnabled,
-      lockedDeviceHash: deviceLockEnabled ? deviceHash : null,
       createdAt: nowIso,
       updatedAt: nowIso,
     };
 
     this.accounts.set(account.id, account);
-    const token = this.issueSession(account, deviceHash);
+    const token = this.issueSession(account);
     return { ok: true, user: toPublicAccount(account), token };
   }
 
   login(input: {
     identifier: unknown;
     password: unknown;
-    deviceId: unknown;
   }): { ok: true; user: PublicAccount; token: string } | { ok: false; status: number; error: string } {
     const rawId = String(input.identifier ?? '').trim();
     const password = String(input.password ?? '');
-    const deviceHash = hashDeviceId(input.deviceId);
 
     if (!rawId || !password) {
       return { ok: false, status: 400, error: 'Please enter your email/username and password.' };
     }
 
     const account = rawId.includes('@') ? this.findByEmail(rawId) : this.findByUsername(rawId);
-    if (!account) {
+    if (!account || !verifyPassword(password, account.passwordHash)) {
       return { ok: false, status: 401, error: 'Invalid email/username or password.' };
     }
 
-    // Enforce device lock BEFORE revealing password match for locked accounts on foreign devices
-    const lockCheck = this.checkDeviceLock(account, deviceHash);
-    if (!lockCheck.ok) {
-      return { ok: false, status: 403, error: lockCheck.error };
-    }
-
-    if (!account.passwordHash) {
-      return {
-        ok: false,
-        status: 401,
-        error: 'This account uses Google Sign-In. Please continue with Google.',
-      };
-    }
-
-    if (!verifyPassword(password, account.passwordHash)) {
-      return { ok: false, status: 401, error: 'Invalid email/username or password.' };
-    }
-
-    // Bind device automatically for owner if not yet bound
-    if (account.email === OWNER_EMAIL && !account.lockedDeviceHash) {
-      account.deviceLockEnabled = true;
-      account.lockedDeviceHash = deviceHash;
-      account.updatedAt = new Date().toISOString();
-    }
-
-    const token = this.issueSession(account, deviceHash);
+    const token = this.issueSession(account);
     return { ok: true, user: toPublicAccount(account), token };
   }
 
-  loginOrCreateGoogle(input: {
-    email: string;
-    name?: string;
-    picture?: string;
-    deviceId: unknown;
-  }): { ok: true; user: PublicAccount; token: string } | { ok: false; status: number; error: string } {
-    const email = normalizeEmail(input.email);
-    const deviceHash = hashDeviceId(input.deviceId);
-    if (!isValidEmail(email) || !deviceHash) {
-      return { ok: false, status: 400, error: 'Invalid Google account or device.' };
-    }
-
-    let account = this.findByEmail(email);
-    if (account) {
-      const lockCheck = this.checkDeviceLock(account, deviceHash);
-      if (!lockCheck.ok) {
-        return { ok: false, status: 403, error: lockCheck.error };
-      }
-      if (account.authProvider === 'password') {
-        account.authProvider = 'both';
-      }
-      if (account.email === OWNER_EMAIL && !account.lockedDeviceHash) {
-        account.deviceLockEnabled = true;
-        account.lockedDeviceHash = deviceHash;
-      }
-      if (!account.avatarUrl && input.picture) {
-        const av = validateAvatarUrl(input.picture);
-        if (av.ok) account.avatarUrl = av.value;
-      }
-      account.updatedAt = new Date().toISOString();
-      const token = this.issueSession(account, deviceHash);
-      return { ok: true, user: toPublicAccount(account), token };
-    }
-
-    // Generate a clean initial username from the Google email prefix (user can change it to any username!)
-    const baseName = sanitizeUsername(email.split('@')[0] || 'player') || 'player';
-    let username = baseName;
-    let suffix = 2;
-    while (this.findByUsername(username)) {
-      username = `${baseName.slice(0, 20)}${suffix}`;
-      suffix += 1;
-    }
-
-    const avatarCheck = validateAvatarUrl(input.picture || '');
-    const isOwner = email === OWNER_EMAIL;
-    const nowIso = new Date().toISOString();
-    account = {
-      id: crypto.randomUUID(),
-      email,
-      username,
-      usernameLower: username.toLowerCase(),
-      displayName: sanitizeDisplayName(input.name, username),
-      avatarUrl: avatarCheck.ok ? avatarCheck.value : '',
-      passwordHash: null,
-      authProvider: 'google',
-      deviceLockEnabled: isOwner,
-      lockedDeviceHash: isOwner ? deviceHash : null,
-      createdAt: nowIso,
-      updatedAt: nowIso,
-    };
-
-    this.accounts.set(account.id, account);
-    const token = this.issueSession(account, deviceHash);
-    return { ok: true, user: toPublicAccount(account), token };
-  }
-
-  getAccountBySessionToken(token: string | null | undefined, deviceId?: unknown): StoredAccount | null {
+  getAccountBySessionToken(token: string | null | undefined): StoredAccount | null {
     if (!token) return null;
     const tokenHash = hashOpaqueToken(token);
     const session = this.sessions.get(tokenHash);
@@ -464,16 +334,7 @@ export class AccountStore {
       }
       return null;
     }
-    const account = this.accounts.get(session.userId);
-    if (!account) return null;
-
-    if (account.deviceLockEnabled && account.lockedDeviceHash) {
-      const deviceHash = deviceId ? hashDeviceId(deviceId) : session.deviceHash;
-      if (deviceHash && deviceHash !== account.lockedDeviceHash) {
-        return null;
-      }
-    }
-    return account;
+    return this.accounts.get(session.userId) || null;
   }
 
   updateProfile(
@@ -482,18 +343,12 @@ export class AccountStore {
       username?: unknown;
       displayName?: unknown;
       avatarUrl?: unknown;
-      deviceLockEnabled?: unknown;
       currentPassword?: unknown;
       newPassword?: unknown;
-      deviceId: unknown;
     }
   ): { ok: true; user: PublicAccount } | { ok: false; status: number; error: string } {
     const account = this.accounts.get(userId);
     if (!account) return { ok: false, status: 404, error: 'Account not found.' };
-
-    const deviceHash = hashDeviceId(input.deviceId);
-    const lockCheck = this.checkDeviceLock(account, deviceHash);
-    if (!lockCheck.ok) return { ok: false, status: 403, error: lockCheck.error };
 
     if (input.username !== undefined) {
       const nextUsername = sanitizeUsername(input.username);
@@ -518,24 +373,16 @@ export class AccountStore {
       account.avatarUrl = av.value;
     }
 
-    if (typeof input.deviceLockEnabled === 'boolean') {
-      account.deviceLockEnabled = input.deviceLockEnabled;
-      account.lockedDeviceHash = input.deviceLockEnabled ? deviceHash : null;
-    }
-
     if (input.newPassword !== undefined && String(input.newPassword).length > 0) {
       const nextPass = String(input.newPassword);
       if (nextPass.length < 6 || nextPass.length > 128) {
         return { ok: false, status: 400, error: 'New password must be between 6 and 128 characters.' };
       }
-      if (account.passwordHash) {
-        const curPass = String(input.currentPassword ?? '');
-        if (!verifyPassword(curPass, account.passwordHash)) {
-          return { ok: false, status: 401, error: 'Current password is incorrect.' };
-        }
+      const curPass = String(input.currentPassword ?? '');
+      if (!verifyPassword(curPass, account.passwordHash)) {
+        return { ok: false, status: 401, error: 'Current password is incorrect.' };
       }
       account.passwordHash = hashPassword(nextPass);
-      if (account.authProvider === 'google') account.authProvider = 'both';
     }
 
     account.updatedAt = new Date().toISOString();

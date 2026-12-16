@@ -281,7 +281,7 @@ export function attachGillaWebSocketServer(httpServer: HttpServer, accountStore?
           applyVerifiedIdentity(client, verified);
         }
       } else if (cookies.sm_session) {
-        const acc = accountStore.getAccountBySessionToken(cookies.sm_session, cookies.sm_device);
+        const acc = accountStore.getAccountBySessionToken(cookies.sm_session);
         if (acc) {
           applyVerifiedIdentity(client, {
             isOwner: acc.email === OWNER_EMAIL,

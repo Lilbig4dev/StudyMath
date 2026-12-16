@@ -110,7 +110,7 @@ async function startServer() {
   });
 
   // ---------------------------------------------------------------------------
-  // 0. ACCOUNTS, AUTHENTICATION, GOOGLE SIGN-IN & DEVICE LOCK (/api/auth/*)
+  // 0. ACCOUNTS & AUTHENTICATION (/api/auth/*)
   // ---------------------------------------------------------------------------
   const authJson = express.json({ limit: '350kb' });
 
@@ -138,16 +138,13 @@ async function startServer() {
     return proto === 'https';
   };
 
-  const setAuthCookies = (req: express.Request, res: express.Response, sessionToken: string, deviceId: string) => {
+  const setSessionCookie = (req: express.Request, res: express.Response, sessionToken: string) => {
     const secure = isSecureRequest(req);
     const maxAgeSec = 30 * 24 * 60 * 60;
-    const baseAttrs = secure
+    const attrs = secure
       ? `Path=/; HttpOnly; Secure; SameSite=None; Partitioned; Max-Age=${maxAgeSec}`
       : `Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAgeSec}`;
-    res.setHeader('Set-Cookie', [
-      `sm_session=${encodeURIComponent(sessionToken)}; ${baseAttrs}`,
-      `sm_device=${encodeURIComponent(deviceId)}; ${baseAttrs}`,
-    ]);
+    res.setHeader('Set-Cookie', `sm_session=${encodeURIComponent(sessionToken)}; ${attrs}`);
   };
 
   const clearSessionCookie = (req: express.Request, res: express.Response) => {
@@ -168,13 +165,6 @@ async function startServer() {
     return cookies.sm_session || null;
   };
 
-  const extractDeviceId = (req: express.Request): string => {
-    const hdr = String(req.headers['x-device-id'] || '').trim();
-    if (hdr) return hdr.slice(0, 160);
-    const cookies = parseCookies(req);
-    return (cookies.sm_device || '').slice(0, 160);
-  };
-
   const verifyCsrfForMutation = (req: express.Request): boolean => {
     if (req.headers['x-requested-with'] === 'StudyMath') return true;
     const origin = String(req.headers.origin || '');
@@ -188,18 +178,10 @@ async function startServer() {
     }
   };
 
-  app.get('/api/auth/config', (_req, res) => {
-    res.setHeader('Cache-Control', 'no-store');
-    res.json({
-      googleClientId: String(process.env.GOOGLE_CLIENT_ID || '').trim(),
-    });
-  });
-
   app.get('/api/auth/me', (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     const token = extractAuthToken(req);
-    const deviceId = extractDeviceId(req);
-    const account = accountStore.getAccountBySessionToken(token, deviceId || undefined);
+    const account = accountStore.getAccountBySessionToken(token);
     if (!account) {
       res.json({ user: null });
       return;
@@ -214,21 +196,18 @@ async function startServer() {
       return;
     }
     const body = (req.body || {}) as Record<string, unknown>;
-    const deviceId = extractDeviceId(req) || String(body.deviceId || '');
     const result = accountStore.signup({
       email: body.email,
       password: body.password,
       username: body.username,
       displayName: body.displayName,
       avatarUrl: body.avatarUrl,
-      deviceLockEnabled: body.deviceLockEnabled,
-      deviceId,
     });
     if (!result.ok) {
       res.status(result.status).json({ error: result.error });
       return;
     }
-    setAuthCookies(req, res, result.token, deviceId);
+    setSessionCookie(req, res, result.token);
     res.status(201).json({ user: result.user, token: result.token });
   });
 
@@ -239,78 +218,16 @@ async function startServer() {
       return;
     }
     const body = (req.body || {}) as Record<string, unknown>;
-    const deviceId = extractDeviceId(req) || String(body.deviceId || '');
     const result = accountStore.login({
       identifier: body.identifier ?? body.email ?? body.username,
       password: body.password,
-      deviceId,
     });
     if (!result.ok) {
       res.status(result.status).json({ error: result.error });
       return;
     }
-    setAuthCookies(req, res, result.token, deviceId);
+    setSessionCookie(req, res, result.token);
     res.json({ user: result.user, token: result.token });
-  });
-
-  app.post('/api/auth/google', authJson, async (req, res) => {
-    res.setHeader('Cache-Control', 'no-store');
-    if (!verifyCsrfForMutation(req)) {
-      res.status(403).json({ error: 'Invalid request origin.' });
-      return;
-    }
-    const googleClientId = String(process.env.GOOGLE_CLIENT_ID || '').trim();
-    if (!googleClientId) {
-      res.status(503).json({
-        error: 'Google Sign-In needs GOOGLE_CLIENT_ID configured in Secrets. Use Email + Password Sign Up or Sign In below right now.',
-      });
-      return;
-    }
-
-    const body = (req.body || {}) as Record<string, unknown>;
-    const credential = String(body.credential || '').trim();
-    const deviceId = extractDeviceId(req) || String(body.deviceId || '');
-    if (!credential || credential.length > 4096) {
-      res.status(400).json({ error: 'Missing Google sign-in token.' });
-      return;
-    }
-
-    try {
-      const verifyRes = await fetch(
-        `https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(credential)}`,
-        { signal: AbortSignal.timeout(8000) }
-      );
-      if (!verifyRes.ok) {
-        res.status(401).json({ error: 'Google token verification failed.' });
-        return;
-      }
-      const info = (await verifyRes.json()) as {
-        aud?: string;
-        email?: string;
-        email_verified?: string | boolean;
-        name?: string;
-        picture?: string;
-      };
-      if (info.aud !== googleClientId || (info.email_verified !== 'true' && info.email_verified !== true) || !info.email) {
-        res.status(401).json({ error: 'Unverified Google account token.' });
-        return;
-      }
-
-      const result = accountStore.loginOrCreateGoogle({
-        email: info.email,
-        name: info.name,
-        picture: info.picture,
-        deviceId,
-      });
-      if (!result.ok) {
-        res.status(result.status).json({ error: result.error });
-        return;
-      }
-      setAuthCookies(req, res, result.token, deviceId);
-      res.json({ user: result.user, token: result.token });
-    } catch {
-      res.status(502).json({ error: 'Could not reach Google token verification service.' });
-    }
   });
 
   app.patch('/api/auth/profile', authJson, (req, res) => {
@@ -320,8 +237,7 @@ async function startServer() {
       return;
     }
     const token = extractAuthToken(req);
-    const deviceId = extractDeviceId(req);
-    const account = accountStore.getAccountBySessionToken(token, deviceId || undefined);
+    const account = accountStore.getAccountBySessionToken(token);
     if (!account) {
       res.status(401).json({ error: 'Please sign in first.' });
       return;
@@ -331,10 +247,8 @@ async function startServer() {
       username: body.username,
       displayName: body.displayName,
       avatarUrl: body.avatarUrl,
-      deviceLockEnabled: body.deviceLockEnabled,
       currentPassword: body.currentPassword,
       newPassword: body.newPassword,
-      deviceId,
     });
     if (!result.ok) {
       res.status(result.status).json({ error: result.error });
@@ -362,8 +276,7 @@ async function startServer() {
       return;
     }
     const token = extractAuthToken(req);
-    const deviceId = extractDeviceId(req);
-    const account = accountStore.getAccountBySessionToken(token, deviceId || undefined);
+    const account = accountStore.getAccountBySessionToken(token);
     if (!account) {
       res.json({ ticket: null, user: null });
       return;
