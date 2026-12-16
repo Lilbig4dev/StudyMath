@@ -1,4 +1,12 @@
-import React, { createContext, useContext, useState, useEffect, useRef, useCallback } from 'react';
+
+import React, {
+  createContext,
+  useContext,
+  useState,
+  useEffect,
+  useRef,
+  useCallback,
+} from 'react';
 
 export interface AuthUser {
   id: string;
@@ -41,11 +49,54 @@ interface AuthContextValue {
   getGillaTicket: () => Promise<string | null>;
 }
 
+interface ApiErrorResponse {
+  error?: string;
+}
+
+class ApiResponseError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'ApiResponseError';
+  }
+}
+
+async function readApiJson<T>(res: Response): Promise<T> {
+  const raw = await res.text();
+
+  if (!raw.trim()) {
+    throw new ApiResponseError(
+      `API returned an empty response. HTTP ${res.status}.`
+    );
+  }
+
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    const contentType =
+      res.headers.get('content-type') || 'unknown content type';
+
+    throw new ApiResponseError(
+      `API returned non-JSON. HTTP ${res.status}. Content-Type: ${contentType}. Check API routing.`
+    );
+  }
+}
+
+function requestError(error: unknown, fallback: string): string {
+  if (error instanceof ApiResponseError) {
+    return error.message;
+  }
+
+  return fallback;
+}
+
 const AuthContext = createContext<AuthContextValue | null>(null);
 
-export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({
+  children,
+}) => {
   const [user, setUser] = useState<AuthUser | null>(null);
   const [loading, setLoading] = useState(true);
+
   const tokenRef = useRef<string | null>(null);
 
   const authHeaders = useCallback((): Record<string, string> => {
@@ -53,32 +104,55 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       'Content-Type': 'application/json',
       'X-Requested-With': 'StudyMath',
     };
+
     if (tokenRef.current) {
       headers.Authorization = `Bearer ${tokenRef.current}`;
     }
+
     return headers;
   }, []);
 
+  // Restore existing session
   useEffect(() => {
     let cancelled = false;
-    fetch('/api/auth/me', { credentials: 'include' })
-      .then((r) => (r.ok ? r.json() : { user: null }))
-      .then((meData) => {
+
+    fetch('/api/auth/me', {
+      credentials: 'include',
+      headers: {
+        'X-Requested-With': 'StudyMath',
+      },
+    })
+      .then(async (res) => {
+        if (!res.ok) {
+          return { user: null };
+        }
+
+        return readApiJson<{ user?: AuthUser | null }>(res);
+      })
+      .then((data) => {
         if (!cancelled) {
-          setUser((meData as { user?: AuthUser | null }).user || null);
+          setUser(data.user || null);
         }
       })
-      .catch(() => {
-        if (!cancelled) setUser(null);
+      .catch((error) => {
+        console.error('[Auth] Session restoration failed:', error);
+
+        if (!cancelled) {
+          setUser(null);
+        }
       })
       .finally(() => {
-        if (!cancelled) setLoading(false);
+        if (!cancelled) {
+          setLoading(false);
+        }
       });
+
     return () => {
       cancelled = true;
     };
   }, []);
 
+  // Sign up
   const signup = useCallback(
     async (payload: SignupPayload): Promise<AuthResult> => {
       try {
@@ -88,20 +162,41 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           headers: authHeaders(),
           body: JSON.stringify(payload),
         });
-        const data = (await res.json()) as { user?: AuthUser; token?: string; error?: string };
+
+        const data = await readApiJson<
+          { user?: AuthUser; token?: string } & ApiErrorResponse
+        >(res);
+
         if (!res.ok || !data.user) {
-          return { ok: false, error: data.error || 'Could not create account.' };
+          return {
+            ok: false,
+            error: data.error || `Could not create account. HTTP ${res.status}.`,
+          };
         }
-        if (data.token) tokenRef.current = data.token;
+
+        if (data.token) {
+          tokenRef.current = data.token;
+        }
+
         setUser(data.user);
+
         return { ok: true };
-      } catch {
-        return { ok: false, error: 'Network error while creating account.' };
+      } catch (error) {
+        console.error('[Auth] Signup failed:', error);
+
+        return {
+          ok: false,
+          error: requestError(
+            error,
+            'Network error while creating account. Check your connection and API server.'
+          ),
+        };
       }
     },
     [authHeaders]
   );
 
+  // Sign in
   const login = useCallback(
     async (identifier: string, password: string): Promise<AuthResult> => {
       try {
@@ -111,20 +206,41 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           headers: authHeaders(),
           body: JSON.stringify({ identifier, password }),
         });
-        const data = (await res.json()) as { user?: AuthUser; token?: string; error?: string };
+
+        const data = await readApiJson<
+          { user?: AuthUser; token?: string } & ApiErrorResponse
+        >(res);
+
         if (!res.ok || !data.user) {
-          return { ok: false, error: data.error || 'Sign in failed.' };
+          return {
+            ok: false,
+            error: data.error || `Sign in failed. HTTP ${res.status}.`,
+          };
         }
-        if (data.token) tokenRef.current = data.token;
+
+        if (data.token) {
+          tokenRef.current = data.token;
+        }
+
         setUser(data.user);
+
         return { ok: true };
-      } catch {
-        return { ok: false, error: 'Network error while signing in.' };
+      } catch (error) {
+        console.error('[Auth] Login failed:', error);
+
+        return {
+          ok: false,
+          error: requestError(
+            error,
+            'Network error while signing in. Check your connection and API server.'
+          ),
+        };
       }
     },
     [authHeaders]
   );
 
+  // Update profile
   const updateProfile = useCallback(
     async (payload: UpdateProfilePayload): Promise<AuthResult> => {
       try {
@@ -134,19 +250,37 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           headers: authHeaders(),
           body: JSON.stringify(payload),
         });
-        const data = (await res.json()) as { user?: AuthUser; error?: string };
+
+        const data = await readApiJson<
+          { user?: AuthUser } & ApiErrorResponse
+        >(res);
+
         if (!res.ok || !data.user) {
-          return { ok: false, error: data.error || 'Could not update profile.' };
+          return {
+            ok: false,
+            error: data.error || `Could not update profile. HTTP ${res.status}.`,
+          };
         }
+
         setUser(data.user);
+
         return { ok: true };
-      } catch {
-        return { ok: false, error: 'Network error while saving profile.' };
+      } catch (error) {
+        console.error('[Auth] Profile update failed:', error);
+
+        return {
+          ok: false,
+          error: requestError(
+            error,
+            'Network error while saving profile.'
+          ),
+        };
       }
     },
     [authHeaders]
   );
 
+  // Sign out
   const logout = useCallback(async () => {
     try {
       await fetch('/api/auth/logout', {
@@ -154,13 +288,15 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         credentials: 'include',
         headers: authHeaders(),
       });
-    } catch {
-      // ignore
+    } catch (error) {
+      console.error('[Auth] Logout request failed:', error);
     }
+
     tokenRef.current = null;
     setUser(null);
   }, [authHeaders]);
 
+  // Gilla authentication ticket
   const getGillaTicket = useCallback(async (): Promise<string | null> => {
     try {
       const res = await fetch('/api/auth/gilla-ticket', {
@@ -168,10 +304,16 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         credentials: 'include',
         headers: authHeaders(),
       });
-      if (!res.ok) return null;
-      const data = (await res.json()) as { ticket?: string | null };
+
+      if (!res.ok) {
+        return null;
+      }
+
+      const data = await readApiJson<{ ticket?: string | null }>(res);
+
       return data.ticket || null;
-    } catch {
+    } catch (error) {
+      console.error('[Auth] Gilla ticket request failed:', error);
       return null;
     }
   }, [authHeaders]);
@@ -195,6 +337,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
 export function useAuth(): AuthContextValue {
   const ctx = useContext(AuthContext);
-  if (!ctx) throw new Error('useAuth must be used inside AuthProvider');
+
+  if (!ctx) {
+    throw new Error('useAuth must be used inside AuthProvider');
+  }
+
   return ctx;
 }
