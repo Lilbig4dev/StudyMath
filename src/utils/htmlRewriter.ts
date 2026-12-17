@@ -4,54 +4,12 @@ export type GameSourceId =
   | 'basket'
   | 'truffled'
   | 'noah'
-  | 'gnmath'
-  | 'voya'
-  | 'cinera'
-  | 'flvr'
-  | 'inter'
-  | 'rook'
-  | 'auro'
-  | 'utopia'
-  | 'solara'
-  | 'ttt'
-  | 'space'
-  | 'lunr'
-  | 'onyx'
-  | 'boba'
-  | 'shub'
-  | 'tt'
-  | 'strobeeri'
-  | 'doge'
-  | 'sumi'
-  | 'qasar'
-  | 'kite'
   | 'gilla';
 
 export const ALLOWED_SOURCES: Record<GameSourceId, string> = {
   basket: 'https://basket.us.com',
   truffled: 'https://truffled.lol',
   noah: 'https://noahstutoring.academy',
-  gnmath: 'https://gn-math.dev',
-  voya: 'https://voya.mydreamworld.co.za',
-  cinera: 'https://cinera.mydreamworld.co.za',
-  flvr: 'https://flvr.mydreamworld.co.za',
-  inter: 'https://inter.mydreamworld.co.za',
-  rook: 'https://rook.mydreamworld.co.za',
-  auro: 'https://auro.mydreamworld.co.za',
-  utopia: 'https://utopia.mydreamworld.co.za',
-  solara: 'https://solara.mydreamworld.co.za',
-  ttt: 'https://ttt.mydreamworld.co.za',
-  space: 'https://space.mydreamworld.co.za',
-  lunr: 'https://lunr.mydreamworld.co.za',
-  onyx: 'https://onyx.mydreamworld.co.za',
-  boba: 'https://boba.mydreamworld.co.za',
-  shub: 'https://shub.mydreamworld.co.za',
-  tt: 'https://tt.mydreamworld.co.za',
-  strobeeri: 'https://strobeeri.mydreamworld.co.za',
-  doge: 'https://doge.mydreamworld.co.za',
-  sumi: 'https://sumi.mydreamworld.co.za',
-  qasar: 'https://qasar.mydreamworld.co.za',
-  kite: 'https://kite.mydreamworld.co.za',
   gilla: 'https://gillawebxr.pages.dev',
 };
 

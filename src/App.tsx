@@ -4,11 +4,12 @@ import { Navbar, type ActiveTab } from './components/Navbar';
 import { GameCard } from './components/GameCard';
 import { GamePlayerModal } from './components/GamePlayerModal';
 import { Soundboard } from './components/Soundboard';
-import { MusicHub } from './components/MusicHub';
-import { MoviesHub } from './components/MoviesHub';
 import { CloakModal } from './components/CloakModal';
 import { FakeDisguiseScreen } from './components/FakeDisguiseScreen';
 import { ProfileModal } from './components/ProfileModal';
+import { HtmlRunnerSection } from './components/HtmlRunnerSection';
+import { IsoRunnerSection } from './components/IsoRunnerSection';
+import { WatchSection } from './components/WatchSection';
 import { useProfile } from './contexts/ProfileContext';
 import { applyTabCloak } from './utils/cloakManager';
 import {
@@ -239,12 +240,14 @@ export default function App() {
       />
 
       <main className="flex-1">
-        {activeTab === 'soundboard' ? (
+        {activeTab === 'watch' ? (
+          <WatchSection />
+        ) : activeTab === 'iso-runner' ? (
+          <IsoRunnerSection />
+        ) : activeTab === 'html-runner' ? (
+          <HtmlRunnerSection />
+        ) : activeTab === 'soundboard' ? (
           <Soundboard />
-        ) : activeTab === 'music' ? (
-          <MusicHub />
-        ) : activeTab === 'movies' ? (
-          <MoviesHub />
         ) : activeTab === 'tools' ? (
           <section className="max-w-[1440px] mx-auto px-4 sm:px-6 py-6 space-y-6">
             <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
@@ -310,7 +313,7 @@ export default function App() {
                 </h1>
                 <p className="text-sm text-slate-400 mt-1">
                   {catalog
-                    ? `${catalog.stats.totalUniqueGames.toLocaleString()} real games imported across LILBIG4DEVS, Voya, TT, Sumi, Truffled, Flare, Boba, Aurora, Strobeeri, GN-Math, Noah's Tutoring, Utopia, and Basket`
+                    ? `${catalog.stats.totalUniqueGames.toLocaleString()} real games imported across LILBIG4DEVS, Noah's Tutoring, Basket / Kiwi, and Truffled`
                     : 'Loading imported library...'}
                 </p>
               </div>
@@ -322,7 +325,7 @@ export default function App() {
                     type="search"
                     value={search}
                     onChange={(e) => setSearch(e.target.value)}
-                    placeholder="Search 4,800+ games (Gilla, Slope, OvO, BitLife...)"
+                    placeholder="Search games (Gilla, Slope, OvO, BitLife...)"
                     className="w-full h-10 pl-10 pr-9 rounded-lg bg-[#111520] border border-white/[0.09] text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-indigo-500"
                   />
                   {search && (

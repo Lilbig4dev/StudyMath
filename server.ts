@@ -12,6 +12,9 @@ import {
   type GameSourceId,
 } from './src/utils/htmlRewriter.ts';
 import { attachGillaWebSocketServer } from './src/server/gillaWsServer.ts';
+import { attachDevscordWebSocketServer } from './src/server/devscordWsServer.ts';
+import { buildEmuPlayerHtml } from './src/server/emuPlayerHtml.ts';
+import { isAllowedVideoUrl, parseVideoLink } from './src/utils/videoLinkParser.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 3000);
@@ -101,10 +104,14 @@ async function startServer() {
   app.set('trust proxy', 1);
   const httpServer = http.createServer(app);
   const gillaWs = attachGillaWebSocketServer(httpServer);
+  const devscordWs = attachDevscordWebSocketServer(httpServer);
 
   app.get('/api/status', (_req, res) => {
     res.setHeader('Cache-Control', 'no-store');
-    res.json(gillaWs.getStatus());
+    res.json({
+      ...gillaWs.getStatus(),
+      devscordOnline: devscordWs.getOnlineCount(),
+    });
   });
 
   // ---------------------------------------------------------------------------
@@ -122,44 +129,6 @@ async function startServer() {
       return;
     }
     res.redirect(302, `/host/${sourceParam}/`);
-  });
-
-  // Dynamic resolver for Flare (flvr.mydreamworld.co.za) games
-  app.get('/host/flvr/__flvr_game/:id', async (req, res) => {
-    const id = String(req.params.id || '').trim();
-    if (!/^[a-zA-Z0-9._-]{1,120}$/.test(id)) {
-      res.status(400).send('Invalid Flare game ID');
-      return;
-    }
-    try {
-      const apiRes = await fetch(`https://flvr.mydreamworld.co.za/api/games/${encodeURIComponent(id)}`, {
-        headers: { 'User-Agent': UA },
-        signal: AbortSignal.timeout(10000),
-      });
-      if (!apiRes.ok) {
-        res.status(apiRes.status).send('Flare game not found');
-        return;
-      }
-      const data = (await apiRes.json()) as { url?: string };
-      if (!data.url || !data.url.startsWith('/') || data.url.startsWith('//')) {
-        res.status(502).send('Invalid Flare game path');
-        return;
-      }
-      res.redirect(302, `/host/flvr${data.url}`);
-    } catch {
-      res.status(502).send('Could not resolve Flare game');
-    }
-  });
-
-  // Dynamic resolver for Boba games referencing Truffled HTML paths
-  app.get('/host/boba/__boba_truffled/*', (req, res) => {
-    const rest = req.originalUrl.slice('/host/boba/__boba_truffled'.length) || '/';
-    const safe = resolveSafeUpstreamUrl('truffled', rest);
-    if (!safe) {
-      res.status(400).send('Invalid Boba game path');
-      return;
-    }
-    res.redirect(302, `/host/truffled${safe.cleanPath}`);
   });
 
   app.get('/host/:source/*', async (req, res) => {
@@ -217,18 +186,33 @@ async function startServer() {
           return;
         }
 
+        const isIsolatedWasmTool =
+          target.source === 'truffled' &&
+          /^\/tools\/(playjs|dolphin|axa|eden|vita3k)\//i.test(target.cleanPath);
+
         const rewritten = rewriteGameHtml(html, target.source);
         res.status(200);
         res.setHeader('Content-Type', 'text/html; charset=utf-8');
         res.setHeader('Cache-Control', 'public, max-age=300');
+        if (isIsolatedWasmTool) {
+          res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
+          res.setHeader('Cross-Origin-Embedder-Policy', 'credentialless');
+        }
         res.send(rewritten);
         return;
       }
 
       // Binary / JS / CSS / WASM / .swf / .data / .pck / media passthrough
+      const isIsolatedWasmAsset =
+        target.source === 'truffled' &&
+        /^\/tools\/(playjs|dolphin|axa|eden|vita3k)\//i.test(target.cleanPath);
       res.status(upstream.status);
       res.setHeader('Content-Type', contentType);
       res.setHeader('Cache-Control', 'public, max-age=3600');
+      if (isIsolatedWasmAsset) {
+        res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
+        res.setHeader('Cross-Origin-Embedder-Policy', 'credentialless');
+      }
       const contentRange = upstream.headers.get('content-range');
       if (contentRange) res.setHeader('Content-Range', contentRange);
       const acceptRanges = upstream.headers.get('accept-ranges');
@@ -293,7 +277,7 @@ async function startServer() {
   });
 
   // ---------------------------------------------------------------------------
-  // 3. SOUNDBOARDS: online-soundboard.com + solara.mydreamworld.co.za (1,800 MP3s)
+  // 3. SOUNDBOARD: online-soundboard.com
   // ---------------------------------------------------------------------------
   app.get('/api/soundboard/feed', async (req, res) => {
     const filter = String(req.query.filter || 'all_time');
@@ -483,266 +467,152 @@ async function startServer() {
     }
   });
 
-  // Solara 1,800 MP3 soundboard audio proxy
-  app.get('/api/soundboard/solara/*', async (req, res) => {
-    const rawRel = req.originalUrl.slice('/api/soundboard/solara'.length);
-    if (!rawRel.startsWith('/media/sounds/')) {
-      res.status(400).end();
-      return;
-    }
-    const target = resolveSafeUpstreamUrl('solara', rawRel);
-    if (!target) {
-      res.status(400).end();
-      return;
-    }
-    try {
-      const upstream = await fetch(target.url, {
-        headers: upstreamHeaders('solara', req.headers),
-        signal: AbortSignal.timeout(12000),
-      });
-      if (!upstream.ok && upstream.status !== 206) {
-        res.status(upstream.status).end();
-        return;
-      }
-      res.status(upstream.status);
-      res.setHeader('Content-Type', upstream.headers.get('content-type') || 'audio/mpeg');
-      res.setHeader('Accept-Ranges', 'bytes');
-      res.setHeader('Cache-Control', 'public, max-age=86400');
-      const cr = upstream.headers.get('content-range');
-      if (cr) res.setHeader('Content-Range', cr);
-      res.send(Buffer.from(await upstream.arrayBuffer()));
-    } catch {
-      res.status(502).end();
-    }
+  // ---------------------------------------------------------------------------
+  // 3B. CONSOLE EMULATOR PLAYER (isolated headers for optional threaded cores)
+  // ---------------------------------------------------------------------------
+  app.get('/emu-player', (_req, res) => {
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
+    res.setHeader('Cross-Origin-Embedder-Policy', 'credentialless');
+    res.send(buildEmuPlayerHtml());
   });
 
   // ---------------------------------------------------------------------------
-  // 4. LIVE MUSIC ENGINE (Solara + Strobeeri)
+  // 3C. VIDEO LINK RESOLVER (YouTube & TikTok metadata + short-URL expansion)
   // ---------------------------------------------------------------------------
-  app.get('/api/music/discover', async (req, res) => {
-    const src = req.query.source === 'strobeeri' ? 'strobeeri' : 'solara';
-    const url =
-      src === 'strobeeri'
-        ? 'https://strobeeri.mydreamworld.co.za/api/music/discover'
-        : 'https://solara.mydreamworld.co.za/api/music/discover';
-
-    try {
-      const upstream = await fetch(url, { headers: { 'User-Agent': UA }, signal: AbortSignal.timeout(10000) });
-      if (!upstream.ok) {
-        res.status(502).json({ tracks: [] });
-        return;
-      }
-      const data = (await upstream.json()) as { tracks?: Array<Record<string, unknown>> };
-      const tracks = (data.tracks || []).map((t) => {
-        const rawArt = String(t.artwork || '');
-        const artwork =
-          src === 'solara' && rawArt.startsWith('/api/music/cover')
-            ? `/api/music/cover${rawArt.slice('/api/music/cover'.length)}`
-            : rawArt;
-        return {
-          id: String(t.id || ''),
-          title: String(t.title || 'Untitled'),
-          artist: String(t.artist || 'Unknown Artist'),
-          duration: Number(t.duration || 0),
-          artwork,
-          source: src,
-        };
-      });
-      res.setHeader('Cache-Control', 'public, max-age=120');
-      res.json({ tracks });
-    } catch {
-      res.status(502).json({ tracks: [] });
-    }
-  });
-
-  app.get('/api/music/search', async (req, res) => {
-    const q = String(req.query.q || '').trim().slice(0, 100);
-    if (!q) {
-      res.json({ tracks: [] });
-      return;
-    }
-    try {
-      const upstream = await fetch(
-        `https://solara.mydreamworld.co.za/api/music/search?q=${encodeURIComponent(q)}`,
-        { headers: { 'User-Agent': UA }, signal: AbortSignal.timeout(10000) }
-      );
-      if (!upstream.ok) {
-        res.status(502).json({ tracks: [] });
-        return;
-      }
-      const data = (await upstream.json()) as { tracks?: Array<Record<string, unknown>> };
-      const tracks = (data.tracks || []).map((t) => {
-        const rawArt = String(t.artwork || '');
-        const artwork = rawArt.startsWith('/api/music/cover')
-          ? `/api/music/cover${rawArt.slice('/api/music/cover'.length)}`
-          : rawArt;
-        return {
-          id: String(t.id || ''),
-          title: String(t.title || 'Untitled'),
-          artist: String(t.artist || 'Unknown Artist'),
-          duration: Number(t.duration || 0),
-          artwork,
-          source: 'solara' as const,
-        };
-      });
-      res.json({ tracks });
-    } catch {
-      res.status(502).json({ tracks: [] });
-    }
-  });
-
-  app.get('/api/music/cover', async (req, res) => {
-    const u = String(req.query.u || '');
-    if (!u || u.length > 600 || !/^[a-zA-Z0-9+/=_-]+$/.test(u)) {
-      res.status(400).end();
-      return;
-    }
-    try {
-      const upstream = await fetch(`https://solara.mydreamworld.co.za/api/music/cover?u=${encodeURIComponent(u)}`, {
-        headers: { 'User-Agent': UA },
-        signal: AbortSignal.timeout(10000),
-      });
-      if (!upstream.ok) {
-        res.status(upstream.status).end();
-        return;
-      }
-      const ct = upstream.headers.get('content-type') || 'image/jpeg';
-      if (!ct.startsWith('image/')) {
-        res.status(415).end();
-        return;
-      }
-      res.setHeader('Content-Type', ct);
-      res.setHeader('Cache-Control', 'public, max-age=86400');
-      res.send(Buffer.from(await upstream.arrayBuffer()));
-    } catch {
-      res.status(502).end();
-    }
-  });
-
-  app.get('/api/music/stream/:source/:id', async (req, res) => {
-    const src = req.params.source === 'strobeeri' ? 'strobeeri' : req.params.source === 'solara' ? 'solara' : null;
-    const id = String(req.params.id || '').trim();
-    if (!src || !/^[a-zA-Z0-9:_-]{1,80}$/.test(id)) {
-      res.status(400).json({ error: 'Invalid track ID' });
+  app.get('/api/video/resolve', async (req, res) => {
+    const rawUrl = String(req.query.url || '').trim();
+    if (!rawUrl || !isAllowedVideoUrl(rawUrl)) {
+      res.status(400).json({ error: 'Enter a valid YouTube or TikTok URL.' });
       return;
     }
 
-    const upstreamUrl =
-      src === 'strobeeri'
-        ? `https://strobeeri.mydreamworld.co.za/api/music/stream?id=${encodeURIComponent(id)}`
-        : `https://solara.mydreamworld.co.za/api/music/play?id=${encodeURIComponent(id)}`;
+    let parsed = parseVideoLink(rawUrl);
+    if (!parsed) {
+      res.status(400).json({ error: 'Unsupported YouTube or TikTok link format.' });
+      return;
+    }
 
     try {
-      const headers: Record<string, string> = { 'User-Agent': UA };
-      if (typeof req.headers.range === 'string') headers.Range = req.headers.range;
+      // Expand short TikTok URLs (vm.tiktok.com / vt.tiktok.com / tiktok.com/t/) safely
+      if (parsed.platform === 'tiktok' && parsed.needsServerResolve) {
+        let currentUrl = parsed.canonicalUrl;
+        for (let hop = 0; hop < 4; hop++) {
+          if (!isAllowedVideoUrl(currentUrl)) break;
+          const r = await fetch(currentUrl, {
+            method: 'GET',
+            redirect: 'manual',
+            headers: { 'User-Agent': UA },
+            signal: AbortSignal.timeout(7000),
+          });
+          const loc = r.headers.get('location');
+          if (!loc) break;
+          const resolved = new URL(loc, currentUrl).toString();
+          if (!isAllowedVideoUrl(resolved)) break;
+          currentUrl = resolved;
+          const attempt = parseVideoLink(currentUrl);
+          if (attempt && !attempt.needsServerResolve) {
+            parsed = attempt;
+            break;
+          }
+        }
+      }
 
-      const upstream = await fetch(upstreamUrl, {
-        headers,
-        redirect: 'follow',
-        signal: AbortSignal.timeout(20000),
-      });
-      if (!upstream.ok && upstream.status !== 206) {
-        res.status(upstream.status).end();
+      if (parsed.needsServerResolve) {
+        res.status(422).json({
+          error: 'Could not extract the TikTok video ID from that short link. Try pasting the full tiktok.com/@user/video/... URL.',
+        });
         return;
       }
-      res.status(upstream.status);
-      res.setHeader('Content-Type', upstream.headers.get('content-type') || 'audio/mpeg');
-      res.setHeader('Accept-Ranges', 'bytes');
-      const cr = upstream.headers.get('content-range');
-      if (cr) res.setHeader('Content-Range', cr);
-      const cl = upstream.headers.get('content-length');
-      if (cl) res.setHeader('Content-Length', cl);
 
-      if (upstream.body) {
-        const reader = upstream.body.getReader();
-        const pump = async () => {
-          while (true) {
-            const { done, value } = await reader.read();
-            if (done) break;
-            if (!res.write(Buffer.from(value))) {
-              await new Promise((resolve) => res.once('drain', resolve));
+      let title = parsed.platform === 'youtube' ? `YouTube Video (${parsed.id})` : `TikTok Video (${parsed.id})`;
+      let author = parsed.platform === 'youtube' ? 'YouTube' : 'TikTok';
+      let thumbnailUrl: string | null =
+        parsed.platform === 'youtube' && parsed.kind !== 'playlist'
+          ? `https://i.ytimg.com/vi/${encodeURIComponent(parsed.id)}/hqdefault.jpg`
+          : null;
+
+      try {
+        const oembedEndpoint =
+          parsed.platform === 'youtube'
+            ? `https://www.youtube.com/oembed?url=${encodeURIComponent(parsed.canonicalUrl)}&format=json`
+            : `https://www.tiktok.com/oembed?url=${encodeURIComponent(parsed.canonicalUrl)}`;
+        const metaRes = await fetch(oembedEndpoint, {
+          headers: { 'User-Agent': UA },
+          signal: AbortSignal.timeout(5000),
+        });
+        if (metaRes.ok) {
+          const meta = (await metaRes.json()) as {
+            title?: string;
+            author_name?: string;
+            thumbnail_url?: string;
+          };
+          if (typeof meta.title === 'string' && meta.title.trim()) {
+            title = meta.title.trim().slice(0, 140);
+          }
+          if (typeof meta.author_name === 'string' && meta.author_name.trim()) {
+            author = meta.author_name.trim().slice(0, 80);
+          }
+          if (typeof meta.thumbnail_url === 'string' && meta.thumbnail_url.startsWith('https://')) {
+            thumbnailUrl = meta.thumbnail_url;
+          }
+        }
+      } catch {
+        // Metadata fetch is non-fatal; player still works directly
+      }
+
+      if (parsed.platform === 'tiktok' && !thumbnailUrl) {
+        try {
+          const pageRes = await fetch(parsed.canonicalUrl, {
+            headers: { 'User-Agent': UA },
+            signal: AbortSignal.timeout(5000),
+          });
+          if (pageRes.ok) {
+            const pageHtml = await pageRes.text();
+            const match = pageHtml.match(/<script id="__UNIVERSAL_DATA_FOR_REHYDRATION__"[^>]*>([\s\S]*?)<\/script>/);
+            if (match) {
+              const data = JSON.parse(match[1]) as {
+                __DEFAULT_SCOPE__?: {
+                  ['webapp.video-detail']?: {
+                    itemInfo?: {
+                      itemStruct?: {
+                        desc?: string;
+                        author?: { nickname?: string; uniqueId?: string };
+                        video?: { cover?: string; originCover?: string };
+                      };
+                    };
+                  };
+                };
+              };
+              const item = data.__DEFAULT_SCOPE__?.['webapp.video-detail']?.itemInfo?.itemStruct;
+              if (item?.desc?.trim()) title = item.desc.trim().slice(0, 140);
+              if (item?.author?.nickname?.trim()) author = item.author.nickname.trim().slice(0, 80);
+              const cover = item?.video?.originCover || item?.video?.cover;
+              if (typeof cover === 'string' && cover.startsWith('https://')) {
+                thumbnailUrl = cover;
+              }
             }
           }
-          res.end();
-        };
-        pump().catch(() => res.end());
-      } else {
-        res.send(Buffer.from(await upstream.arrayBuffer()));
+        } catch {
+          // ignore
+        }
       }
-    } catch {
-      res.status(502).end();
-    }
-  });
 
-  // ---------------------------------------------------------------------------
-  // 5. MOVIES & TV CATALOG (Boba / Cinera / TTT)
-  // ---------------------------------------------------------------------------
-  app.get('/api/movies/home', async (req, res) => {
-    const type = req.query.type === 'tv' ? 'tv' : 'movie';
-    try {
-      const upstream = await fetch(`https://boba.mydreamworld.co.za/api/watch/home?type=${type}`, {
-        headers: { 'User-Agent': UA },
-        signal: AbortSignal.timeout(12000),
-      });
-      if (!upstream.ok) {
-        res.status(502).json({ rows: [] });
-        return;
-      }
-      const data = await upstream.json();
       res.setHeader('Cache-Control', 'public, max-age=300');
-      res.json(data);
-    } catch {
-      res.status(502).json({ rows: [] });
-    }
-  });
-
-  app.get('/api/movies/search', async (req, res) => {
-    const type = req.query.type === 'tv' ? 'tv' : 'movie';
-    const q = String(req.query.q || '').trim().slice(0, 100);
-    if (!q) {
-      res.json({ items: [] });
-      return;
-    }
-    try {
-      const upstream = await fetch(
-        `https://boba.mydreamworld.co.za/api/watch/search?type=${type}&q=${encodeURIComponent(q)}`,
-        { headers: { 'User-Agent': UA }, signal: AbortSignal.timeout(12000) }
-      );
-      if (!upstream.ok) {
-        res.status(502).json({ items: [] });
-        return;
-      }
-      const data = await upstream.json();
-      res.json(data);
-    } catch {
-      res.status(502).json({ items: [] });
-    }
-  });
-
-  app.get('/api/movies/title/:type/:id', async (req, res) => {
-    const type = req.params.type === 'tv' ? 'tv' : req.params.type === 'movie' ? 'movie' : null;
-    const id = String(req.params.id || '');
-    if (!type || !/^\d{1,10}$/.test(id)) {
-      res.status(400).json({ error: 'Invalid title' });
-      return;
-    }
-    try {
-      const upstream = await fetch(`https://boba.mydreamworld.co.za/api/watch/title/${type}/${id}`, {
-        headers: { 'User-Agent': UA },
-        signal: AbortSignal.timeout(12000),
+      res.json({
+        ...parsed,
+        title,
+        author,
+        thumbnailUrl,
       });
-      if (!upstream.ok) {
-        res.status(upstream.status).end();
-        return;
-      }
-      res.json(await upstream.json());
     } catch {
-      res.status(502).end();
+      res.status(502).json({ error: 'Could not resolve video link.' });
     }
   });
 
   // ---------------------------------------------------------------------------
-  // 6. FRONTEND SERVING (Vite middlewares in dev, dist/ in production)
+  // 4. FRONTEND SERVING (Vite middlewares in dev, dist/ in production)
   // ---------------------------------------------------------------------------
   if (!IS_PROD) {
     const { createServer } = await import('vite');

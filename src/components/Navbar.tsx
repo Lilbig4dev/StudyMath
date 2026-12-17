@@ -1,10 +1,11 @@
 import React from 'react';
 import {
   Gamepad2,
-  Film,
-  Music,
   Volume2,
   Wrench,
+  FileCode2,
+  Disc3,
+  PlayCircle,
   EyeOff,
   ShieldAlert,
   Layers,
@@ -12,7 +13,7 @@ import {
 } from 'lucide-react';
 import type { PlayerProfile } from '../utils/profileUtils';
 
-export type ActiveTab = 'games' | 'movies' | 'music' | 'soundboard' | 'tools';
+export type ActiveTab = 'games' | 'soundboard' | 'tools' | 'html-runner' | 'iso-runner' | 'watch';
 
 interface NavbarProps {
   activeTab: ActiveTab;
@@ -26,10 +27,11 @@ interface NavbarProps {
 
 const NAV_ITEMS: { id: ActiveTab; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
   { id: 'games', label: 'Games', icon: Gamepad2 },
-  { id: 'movies', label: 'Movies & TV', icon: Film },
-  { id: 'music', label: 'Music', icon: Music },
   { id: 'soundboard', label: 'Soundboard', icon: Volume2 },
   { id: 'tools', label: 'Web Tools', icon: Wrench },
+  { id: 'html-runner', label: 'Add HTML File', icon: FileCode2 },
+  { id: 'iso-runner', label: 'Add ISO File', icon: Disc3 },
+  { id: 'watch', label: 'Watch Video', icon: PlayCircle },
 ];
 
 export const Navbar: React.FC<NavbarProps> = ({

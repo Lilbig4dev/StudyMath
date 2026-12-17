@@ -9,9 +9,9 @@ import {
 
 describe('resolveSafeUpstreamUrl', () => {
   it('resolves valid paths for allowlisted sources', () => {
-    const res = resolveSafeUpstreamUrl('voya', '/study2/1-fde.html');
+    const res = resolveSafeUpstreamUrl('noah', '/games/1-fde.html');
     assert.ok(res);
-    assert.equal(res.url, 'https://voya.mydreamworld.co.za/study2/1-fde.html');
+    assert.equal(res.url, 'https://noahstutoring.academy/games/1-fde.html');
 
     const gillaRes = resolveSafeUpstreamUrl('gilla', '/assets/tex/Gilla_LoadingSanta.jpg');
     assert.ok(gillaRes);
@@ -30,11 +30,11 @@ describe('resolveSafeUpstreamUrl', () => {
   });
 
   it('blocks path traversal and protocol/host injection', () => {
-    assert.equal(resolveSafeUpstreamUrl('voya', '/../../etc/passwd'), null);
-    assert.equal(resolveSafeUpstreamUrl('voya', '/%2e%2e/secret'), null);
-    assert.equal(resolveSafeUpstreamUrl('voya', '//169.254.169.254/latest'), null);
-    assert.equal(resolveSafeUpstreamUrl('voya', 'http://127.0.0.1:3000/'), null);
-    assert.equal(resolveSafeUpstreamUrl('voya', 'javascript:alert(1)'), null);
+    assert.equal(resolveSafeUpstreamUrl('noah', '/../../etc/passwd'), null);
+    assert.equal(resolveSafeUpstreamUrl('noah', '/%2e%2e/secret'), null);
+    assert.equal(resolveSafeUpstreamUrl('noah', '//169.254.169.254/latest'), null);
+    assert.equal(resolveSafeUpstreamUrl('noah', 'http://127.0.0.1:3000/'), null);
+    assert.equal(resolveSafeUpstreamUrl('noah', 'javascript:alert(1)'), null);
   });
 });
 
@@ -69,11 +69,11 @@ describe('extractBasketInnerSrc', () => {
 describe('rewriteGameHtml', () => {
   it('strips X-Frame-Options meta tags, rewrites root-relative assets, and injects runtime shim', () => {
     const input = `<!doctype html><html><head><meta http-equiv="X-Frame-Options" content="deny"><script src="/js/main.js"></script><link rel="stylesheet" href="/css/game.css"><script src="https://cdn.jsdelivr.net/gh/test/game.js"></script></head><body><img src="/img/a.png"></body></html>`;
-    const out = rewriteGameHtml(input, 'sumi');
+    const out = rewriteGameHtml(input, 'truffled');
     assert.ok(!out.includes('X-Frame-Options'));
-    assert.ok(out.includes('src="/host/sumi/js/main.js"'));
-    assert.ok(out.includes('href="/host/sumi/css/game.css"'));
-    assert.ok(out.includes('src="/host/sumi/img/a.png"'));
+    assert.ok(out.includes('src="/host/truffled/js/main.js"'));
+    assert.ok(out.includes('href="/host/truffled/css/game.css"'));
+    assert.ok(out.includes('src="/host/truffled/img/a.png"'));
     assert.ok(out.includes('src="https://cdn.jsdelivr.net/gh/test/game.js"'));
     assert.ok(out.includes('data-studymath-shim="1"'));
   });

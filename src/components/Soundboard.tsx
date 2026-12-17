@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import {
   Search,
   Volume2,
@@ -9,11 +9,9 @@ import {
   Trophy,
   Clock,
   Layers,
-  Disc3,
 } from 'lucide-react';
-import type { SoundboardItem, SolaraSoundItem } from '../utils/catalogUtils';
+import type { SoundboardItem } from '../utils/catalogUtils';
 
-type BoardSource = 'online' | 'solara';
 type FeedMode = 'all_time' | 'hot' | 'recent' | 'saved';
 
 const SB_CATEGORIES = [
@@ -38,14 +36,11 @@ function formatTaps(n: number): string {
 }
 
 export const Soundboard: React.FC = () => {
-  const [boardSource, setBoardSource] = useState<BoardSource>('online');
   const [feedMode, setFeedMode] = useState<FeedMode>('all_time');
   const [category, setCategory] = useState('');
   const [searchInput, setSearchInput] = useState('');
   const [activeQuery, setActiveQuery] = useState('');
   const [sounds, setSounds] = useState<SoundboardItem[]>([]);
-  const [solaraSounds, setSolaraSounds] = useState<SolaraSoundItem[]>([]);
-  const [solaraVisible, setSolaraVisible] = useState(72);
 
   const [page, setPage] = useState(1);
   const [hasMore, setHasMore] = useState(true);
@@ -93,17 +88,6 @@ export const Soundboard: React.FC = () => {
       activeAudiosRef.current.clear();
     };
   }, []);
-
-  // Load Solara 1,800 MP3 soundboard catalog when switched to Solara tab
-  useEffect(() => {
-    if (boardSource !== 'solara' || solaraSounds.length > 0) return;
-    setLoading(true);
-    fetch('/data/solara-soundboard.json')
-      .then((r) => (r.ok ? r.json() : []))
-      .then((list: SolaraSoundItem[]) => setSolaraSounds(list))
-      .catch(() => setSolaraSounds([]))
-      .finally(() => setLoading(false));
-  }, [boardSource, solaraSounds.length]);
 
   const stopAll = useCallback(() => {
     for (const audio of activeAudiosRef.current) {
@@ -180,10 +164,9 @@ export const Soundboard: React.FC = () => {
   );
 
   useEffect(() => {
-    if (boardSource !== 'online') return;
     setPage(1);
     fetchSounds({ mode: feedMode, cat: category, query: activeQuery, pageNum: 1, append: false });
-  }, [boardSource, feedMode, category, activeQuery, fetchSounds]);
+  }, [feedMode, category, activeQuery, fetchSounds]);
 
   const playUrl = (key: string, audioUrl: string) => {
     if (!overlapMode) stopAll();
@@ -224,19 +207,11 @@ export const Soundboard: React.FC = () => {
     });
   };
 
-  const filteredSolara = useMemo(() => {
-    const q = searchInput.trim().toLowerCase();
-    if (!q) return solaraSounds;
-    return solaraSounds.filter((s) => s.title.toLowerCase().includes(q));
-  }, [solaraSounds, searchInput]);
-
   const savedIdSet = new Set(savedSounds.map((s) => s.id));
 
   const handleSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (boardSource === 'online') {
-      setActiveQuery(searchInput.trim());
-    }
+    setActiveQuery(searchInput.trim());
   };
 
   const handleLoadMore = () => {
@@ -247,41 +222,18 @@ export const Soundboard: React.FC = () => {
 
   return (
     <section className="max-w-[1440px] mx-auto px-4 sm:px-6 py-6 space-y-5">
-      {/* Header + Board Switcher + Playback Controls */}
+      {/* Header + Playback Controls */}
       <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
         <div>
           <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-white">
             Soundboard
           </h1>
           <p className="text-sm text-slate-400 mt-1">
-            Live clips from online-soundboard.com + 1,800 instant MP3 sounds from Solara
+            Live sound clips from online-soundboard.com
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
-          {/* Board Library Switcher */}
-          <div className="flex items-center gap-1 bg-[#111520] border border-white/[0.08] rounded-lg p-1">
-            <button
-              type="button"
-              onClick={() => setBoardSource('online')}
-              className={`h-7 px-3 rounded-md text-xs font-semibold transition-colors ${
-                boardSource === 'online' ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:text-white'
-              }`}
-            >
-              online-soundboard.com
-            </button>
-            <button
-              type="button"
-              onClick={() => setBoardSource('solara')}
-              className={`h-7 px-3 rounded-md text-xs font-semibold flex items-center gap-1.5 transition-colors ${
-                boardSource === 'solara' ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:text-white'
-              }`}
-            >
-              <Disc3 className="w-3.5 h-3.5" />
-              <span>Solara (1,800 MP3s)</span>
-            </button>
-          </div>
-
           <div className="flex items-center gap-2 bg-[#111520] border border-white/[0.08] rounded-lg px-3 h-9">
             <Volume2 className="w-4 h-4 text-indigo-400 shrink-0" />
             <input
@@ -332,59 +284,51 @@ export const Soundboard: React.FC = () => {
             value={searchInput}
             onChange={(e) => {
               setSearchInput(e.target.value);
-              if (boardSource === 'online' && e.target.value === '' && activeQuery) setActiveQuery('');
+              if (e.target.value === '' && activeQuery) setActiveQuery('');
             }}
-            placeholder={
-              boardSource === 'solara'
-                ? 'Filter 1,800 Solara MP3 sounds...'
-                : 'Search online-soundboard.com (e.g. vine boom, bruh, metal pipe, fnaf)...'
-            }
+            placeholder="Search online-soundboard.com (e.g. vine boom, bruh, metal pipe, fnaf)..."
             className="w-full h-10 pl-10 pr-24 rounded-lg bg-[#111520] border border-white/[0.09] text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-indigo-500"
           />
-          {boardSource === 'online' && (
-            <button
-              type="submit"
-              className="absolute right-1.5 top-1/2 -translate-y-1/2 h-7 px-3 rounded-md bg-indigo-600 hover:bg-indigo-500 text-xs font-semibold text-white transition-colors"
-            >
-              Search
-            </button>
-          )}
+          <button
+            type="submit"
+            className="absolute right-1.5 top-1/2 -translate-y-1/2 h-7 px-3 rounded-md bg-indigo-600 hover:bg-indigo-500 text-xs font-semibold text-white transition-colors"
+          >
+            Search
+          </button>
         </form>
 
-        {boardSource === 'online' && (
-          <div className="flex items-center gap-1 bg-[#111520] border border-white/[0.08] rounded-lg p-1 self-start">
-            {(
-              [
-                { id: 'all_time', label: 'Top All Time', icon: Trophy },
-                { id: 'hot', label: 'Hot', icon: Flame },
-                { id: 'recent', label: 'Recent', icon: Clock },
-                { id: 'saved', label: `Saved (${savedSounds.length})`, icon: Heart },
-              ] as const
-            ).map(({ id, label, icon: Icon }) => (
-              <button
-                key={id}
-                type="button"
-                onClick={() => {
-                  setActiveQuery('');
-                  setSearchInput('');
-                  setFeedMode(id);
-                }}
-                className={`h-8 px-3 rounded-md text-xs font-semibold flex items-center gap-1.5 transition-colors ${
-                  feedMode === id && !activeQuery
-                    ? 'bg-indigo-600 text-white'
-                    : 'text-slate-400 hover:text-white'
-                }`}
-              >
-                <Icon className="w-3.5 h-3.5" />
-                <span>{label}</span>
-              </button>
-            ))}
-          </div>
-        )}
+        <div className="flex items-center gap-1 bg-[#111520] border border-white/[0.08] rounded-lg p-1 self-start">
+          {(
+            [
+              { id: 'all_time', label: 'Top All Time', icon: Trophy },
+              { id: 'hot', label: 'Hot', icon: Flame },
+              { id: 'recent', label: 'Recent', icon: Clock },
+              { id: 'saved', label: `Saved (${savedSounds.length})`, icon: Heart },
+            ] as const
+          ).map(({ id, label, icon: Icon }) => (
+            <button
+              key={id}
+              type="button"
+              onClick={() => {
+                setActiveQuery('');
+                setSearchInput('');
+                setFeedMode(id);
+              }}
+              className={`h-8 px-3 rounded-md text-xs font-semibold flex items-center gap-1.5 transition-colors ${
+                feedMode === id && !activeQuery
+                  ? 'bg-indigo-600 text-white'
+                  : 'text-slate-400 hover:text-white'
+              }`}
+            >
+              <Icon className="w-3.5 h-3.5" />
+              <span>{label}</span>
+            </button>
+          ))}
+        </div>
       </div>
 
-      {/* Category Filter Strip (online-soundboard.com) */}
-      {boardSource === 'online' && !activeQuery && feedMode !== 'saved' && (
+      {/* Category Filter Strip */}
+      {!activeQuery && feedMode !== 'saved' && (
         <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
           {SB_CATEGORIES.map((c) => (
             <button
@@ -403,65 +347,13 @@ export const Soundboard: React.FC = () => {
         </div>
       )}
 
-      {error && boardSource === 'online' && (
+      {error && (
         <div className="p-4 rounded-xl bg-rose-950/30 border border-rose-500/30 text-sm text-rose-200">
           {error}
         </div>
       )}
 
-      {/* Solara 1,800 MP3 Pad Grid */}
-      {boardSource === 'solara' ? (
-        loading ? (
-          <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-6 gap-3">
-            {Array.from({ length: 24 }).map((_, i) => (
-              <div key={i} className="h-20 rounded-xl bg-[#111520] animate-pulse" />
-            ))}
-          </div>
-        ) : (
-          <>
-            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-3">
-              {filteredSolara.slice(0, solaraVisible).map((s) => {
-                const key = `solara-${s.id}`;
-                const isPlaying = playingKeys.has(key);
-                const isBusy = loadingAudioKey === key;
-                return (
-                  <button
-                    key={key}
-                    type="button"
-                    onClick={() => playUrl(key, `/api/soundboard/solara${s.path}`)}
-                    className={`p-3 rounded-xl border text-left flex items-center gap-2.5 transition-all ${
-                      isPlaying
-                        ? 'bg-indigo-950/50 border-indigo-400 ring-2 ring-indigo-500/30'
-                        : 'bg-[#111520] border-white/[0.07] hover:border-indigo-500/50'
-                    }`}
-                  >
-                    <div
-                      className="w-8 h-8 rounded-lg shrink-0 flex items-center justify-center text-white"
-                      style={{ backgroundColor: s.color || '#4f46e5' }}
-                    >
-                      {isBusy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Volume2 className="w-4 h-4" />}
-                    </div>
-                    <span className="text-xs font-bold text-slate-100 line-clamp-2 leading-tight">
-                      {s.title}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-            {solaraVisible < filteredSolara.length && (
-              <div className="flex justify-center pt-2">
-                <button
-                  type="button"
-                  onClick={() => setSolaraVisible((n) => n + 72)}
-                  className="h-10 px-6 rounded-lg bg-[#111520] hover:bg-[#192030] border border-white/[0.1] text-sm font-semibold text-white"
-                >
-                  Load More ({(filteredSolara.length - solaraVisible).toLocaleString()} remaining)
-                </button>
-              </div>
-            )}
-          </>
-        )
-      ) : loading ? (
+      {loading ? (
         <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3.5">
           {Array.from({ length: 18 }).map((_, i) => (
             <div key={i} className="h-36 rounded-xl bg-[#111520] border border-white/[0.05] animate-pulse" />

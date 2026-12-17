@@ -31,7 +31,6 @@ export interface CatalogItem {
 export interface CatalogStats {
   totalUniqueGames: number;
   totalTools: number;
-  totalSolaraSounds: number;
   totalRawEntries: number;
   bySource: Partial<Record<SourceKey, number>>;
   importedAt: string;
@@ -50,33 +49,6 @@ export interface SoundboardItem {
   preview: string;
   username: string;
   taps: number;
-}
-
-export interface SolaraSoundItem {
-  id: number;
-  title: string;
-  color: string;
-  path: string;
-}
-
-export interface MusicTrack {
-  id: string;
-  title: string;
-  artist: string;
-  duration: number;
-  artwork: string;
-  source: 'solara' | 'strobeeri';
-}
-
-export interface MovieItem {
-  id: number;
-  type: 'movie' | 'tv';
-  name: string;
-  year: string;
-  score: string;
-  blurb: string;
-  poster: string;
-  backdrop?: string;
 }
 
 export type SortMode = 'popular' | 'az' | 'za' | 'sources';
@@ -108,18 +80,9 @@ export const GAME_CATEGORIES = [
 export const SOURCE_FILTERS: { id: 'all' | SourceKey; label: string }[] = [
   { id: 'all', label: 'All Libraries' },
   { id: 'gilla', label: 'LILBIG4DEVS' },
-  { id: 'voya', label: 'Voya' },
-  { id: 'tt', label: 'TT' },
-  { id: 'sumi', label: 'Sumi' },
-  { id: 'truffled', label: 'Truffled' },
-  { id: 'flvr', label: 'Flare' },
-  { id: 'boba', label: 'Boba' },
-  { id: 'auro', label: 'Aurora' },
-  { id: 'strobeeri', label: 'Strobeeri' },
-  { id: 'gnmath', label: 'GN-Math' },
   { id: 'noah', label: "Noah's Tutoring" },
-  { id: 'utopia', label: 'Utopia Flash' },
   { id: 'basket', label: 'Basket / Kiwi' },
+  { id: 'truffled', label: 'Truffled' },
 ];
 
 export function buildGameHostUrl(source: SourceKey, rawPath: string): string {

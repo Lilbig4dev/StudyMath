@@ -1,0 +1,125 @@
+export interface PreparedHtmlOptions {
+  baseUrl?: string;
+}
+
+export interface EmbeddedHtmlGame {
+  id: string;
+  title: string;
+  fileName: string;
+  html: string;
+  baseUrl: string;
+  sizeBytes: number;
+  addedAt: number;
+  lastPlayedAt: number | null;
+}
+
+/**
+ * Extracts a clean display title from an HTML document's <title> tag or filename.
+ */
+export function extractHtmlTitle(rawHtml: string, fallbackFileName = 'Embedded Game'): string {
+  const titleMatch = rawHtml.match(/<title\b[^>]*>([\s\S]*?)<\/title>/i);
+  if (titleMatch && titleMatch[1]) {
+    const cleaned = titleMatch[1]
+      .replace(/<[^>]+>/g, '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 80);
+    if (cleaned) return cleaned;
+  }
+  const cleanName = fallbackFileName
+    .replace(/\.(?:html?|xhtml|xml)$/i, '')
+    .replace(/[_-]+/g, ' ')
+    .trim();
+  return cleanName || 'Embedded Game';
+}
+
+/**
+ * Validates an optional base asset URL (strictly https:// or http://)
+ * so external relative assets inside a standalone HTML file can resolve cleanly.
+ */
+export function sanitizeOptionalBaseUrl(rawUrl: string): { ok: true; value: string } | { ok: false; error: string } {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return { ok: true, value: '' };
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+      return { ok: false, error: 'Base URL must start with https:// or http://' };
+    }
+    return { ok: true, value: parsed.toString() };
+  } catch {
+    return { ok: false, error: 'Please enter a valid Base Asset URL (e.g. https://example.com/game/).' };
+  }
+}
+
+/**
+ * Prepares an uploaded or pasted HTML file so it runs reliably inside an embedded frame/blob URL:
+ * 1. Unwraps Google Sites / UGS <Module><Content><![CDATA[...]]></Content></Module> XML wrappers.
+ * 2. Strips X-Frame-Options & restrictive CSP frame meta tags that break local embedding.
+ * 3. Rewrites protocol-relative URLs (src="//cdn...", href="//cdn...") to https:// so blob: documents
+ *    can load external libraries (Three.js, Pixi, Phaser, jQuery, Google Fonts, etc.).
+ * 4. Optionally injects <base href="..."> if supplied for multi-file relative asset packs.
+ * 5. Injects a lightweight runtime helper (viewport fill fallback, UGS maeExportApis_ stub,
+ *    auto-focus on click/pointerdown so keyboard controls work immediately).
+ */
+export function prepareEmbeddedHtml(rawHtml: string, options: PreparedHtmlOptions = {}): string {
+  let out = String(rawHtml || '');
+
+  // Unwrap Google Gadgets / UGS XML wrappers if the user uploaded a .xml / <Module> game file
+  const cdataMatch = out.match(/<Content\b[^>]*>[\s\S]*?<!\[CDATA\[([\s\S]*?)\]\]>[\s\S]*?<\/Content>/i);
+  if (cdataMatch && cdataMatch[1]) {
+    out = cdataMatch[1];
+  } else {
+    out = out.replace(/^\s*<\?xml[^>]*\?>\s*/i, '');
+    out = out.replace(/^\s*<Module>\s*/i, '').replace(/\s*<\/Module>\s*$/i, '');
+  }
+
+  // Strip frame-blocking meta directives
+  out = out.replace(
+    /<meta[^>]+http-equiv=["']?(?:X-Frame-Options|Content-Security-Policy)["']?[^>]*>/gi,
+    ''
+  );
+
+  // Inside blob: URLs, protocol-relative //cdn... resolves as blob://cdn... and fails.
+  // Upgrade protocol-relative URLs in attributes & CSS url(...) to https://
+  out = out.replace(
+    /\b(src|href|data-src|poster|action)=(["'])\/\/([^"']+)\2/gi,
+    (_m, attr, quote, rest) => `${attr}=${quote}https://${rest}${quote}`
+  );
+  out = out.replace(
+    /url\(\s*(["']?)\/\/([^)"']+)\1\s*\)/gi,
+    (_m, quote, rest) => `url(${quote}https://${rest}${quote})`
+  );
+
+  const safeBase = options.baseUrl ? sanitizeOptionalBaseUrl(options.baseUrl) : { ok: true as const, value: '' };
+  const baseTag =
+    safeBase.ok && safeBase.value && !/<base\b/i.test(out)
+      ? `<base href="${safeBase.value.replace(/"/g, '&quot;')}">`
+      : '';
+
+  const runtimeHelper = `<script data-studymath-html-runner="1">(function(){
+if(typeof window.maeExportApis_!=="function"){window.maeExportApis_=function(){};}
+try{if(window.parent&&window.parent!==window&&typeof window.parent.maeExportApis_!=="function"){window.parent.maeExportApis_=function(){};}}catch(e){}
+function focusGame(){try{window.focus();}catch(e){}}
+window.addEventListener("pointerdown",focusGame,{passive:true});
+window.addEventListener("touchstart",focusGame,{passive:true});
+window.addEventListener("load",focusGame);
+})();</script>`;
+
+  const injectBlock = `${baseTag}${runtimeHelper}`;
+
+  if (/<head\b[^>]*>/i.test(out)) {
+    out = out.replace(/<head\b[^>]*>/i, (m) => `${m}${injectBlock}`);
+  } else if (/<html\b[^>]*>/i.test(out)) {
+    out = out.replace(/<html\b[^>]*>/i, (m) => `${m}<head>${injectBlock}</head>`);
+  } else {
+    out = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">${injectBlock}</head><body style="margin:0;padding:0;background:#000;width:100vw;height:100vh;overflow:auto;">${out}</body></html>`;
+  }
+
+  return out;
+}
+
+export function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}

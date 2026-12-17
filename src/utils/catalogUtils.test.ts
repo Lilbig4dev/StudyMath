@@ -14,10 +14,10 @@ const SAMPLE: CatalogItem[] = [
     desc: 'Roll down a neon hill',
     cat: 'Platformer',
     pop: 200,
-    thumb: { source: 'sumi', path: '/i4rt/thumbnails/slope.jpg' },
+    thumb: { source: 'truffled', path: '/png/slope.jpg' },
     sources: [
-      { s: 'sumi', sub: 'seraph', l: 'Sumi / DreamWorld', p: '/g2na/slope/index.html' },
-      { s: 'voya', sub: 'gn-math', l: 'GN-Math / Voya', p: '/study2/slope.html' },
+      { s: 'truffled', sub: 'truffled', l: 'Truffled', p: '/games/slope/index.html' },
+      { s: 'noah', sub: 'noah', l: "Noah's Tutoring", p: '/games/slope.html' },
     ],
   },
   {
@@ -26,8 +26,8 @@ const SAMPLE: CatalogItem[] = [
     desc: '',
     cat: 'Platformer',
     pop: 250,
-    thumb: { source: 'voya', path: '/images/covers/1.png' },
-    sources: [{ s: 'voya', sub: 'gn-math', l: 'GN-Math / Voya', p: '/study2/1-fde.html' }],
+    thumb: { source: 'noah', path: '/images/1.png' },
+    sources: [{ s: 'noah', sub: 'noah', l: "Noah's Tutoring", p: '/games/ovo.html' }],
   },
   {
     id: 'coreball',
@@ -42,7 +42,7 @@ const SAMPLE: CatalogItem[] = [
 
 describe('catalogUtils', () => {
   it('builds safe internal host and thumb URLs', () => {
-    assert.equal(buildGameHostUrl('voya', 'study2/1-fde.html'), '/host/voya/study2/1-fde.html');
+    assert.equal(buildGameHostUrl('noah', 'games/ovo.html'), '/host/noah/games/ovo.html');
     assert.equal(buildThumbUrl({ source: 'basket', path: '/images/a.png' }), '/api/thumb/basket/images/a.png');
     assert.equal(buildThumbUrl(null), null);
   });
