@@ -6,14 +6,21 @@ import {
   FileCode2,
   Disc3,
   PlayCircle,
+  Globe,
   EyeOff,
   ShieldAlert,
-  Layers,
   User,
 } from 'lucide-react';
 import type { PlayerProfile } from '../utils/profileUtils';
 
-export type ActiveTab = 'games' | 'soundboard' | 'tools' | 'html-runner' | 'iso-runner' | 'watch';
+export type ActiveTab =
+  | 'games'
+  | 'soundboard'
+  | 'tools'
+  | 'html-runner'
+  | 'iso-runner'
+  | 'watch'
+  | 'browser';
 
 interface NavbarProps {
   activeTab: ActiveTab;
@@ -32,6 +39,7 @@ const NAV_ITEMS: { id: ActiveTab; label: string; icon: React.ComponentType<{ cla
   { id: 'html-runner', label: 'Add HTML File', icon: FileCode2 },
   { id: 'iso-runner', label: 'Add ISO File', icon: Disc3 },
   { id: 'watch', label: 'Watch Video', icon: PlayCircle },
+  { id: 'browser', label: 'LILBIG4DEVS BROWSER', icon: Globe },
 ];
 
 export const Navbar: React.FC<NavbarProps> = ({
@@ -53,8 +61,12 @@ export const Navbar: React.FC<NavbarProps> = ({
           onClick={() => onSelectTab('games')}
           className="flex items-center gap-2 text-left shrink-0 group focus:outline-none"
         >
-          <div className="w-8 h-8 rounded-lg bg-indigo-600 flex items-center justify-center text-white shadow-sm group-hover:bg-indigo-500 transition-colors">
-            <Layers className="w-4 h-4" />
+          <div className="w-8 h-8 rounded-lg bg-[#050b14] border border-[#1793d1]/50 flex items-center justify-center p-1 shadow-sm group-hover:border-[#38bdf8] transition-colors">
+            <img
+              src="/assets/aistudio/IMG_1299_32f6bc48.png"
+              alt="StudyMath"
+              className="w-full h-full object-contain"
+            />
           </div>
           <span className="text-[16px] sm:text-[17px] font-extrabold tracking-tight text-white">
             StudyMath
@@ -62,20 +74,31 @@ export const Navbar: React.FC<NavbarProps> = ({
         </button>
 
         {/* Zone 2: Single-line Navigation */}
-        <nav aria-label="Primary navigation" className="flex items-center gap-1 sm:gap-1.5 overflow-x-auto">
+        <nav aria-label="Primary navigation" className="flex items-center gap-1 overflow-x-auto no-scrollbar">
           {NAV_ITEMS.map(({ id, label, icon: Icon }) => {
             const active = activeTab === id;
+            const isBrowser = id === 'browser';
             return (
               <button
                 key={id}
                 onClick={() => onSelectTab(id)}
-                className={`relative px-2.5 sm:px-3 py-2 rounded-lg text-xs sm:text-sm font-semibold whitespace-nowrap flex items-center gap-1.5 sm:gap-2 transition-colors ${
+                className={`relative px-2 xl:px-2.5 py-1.5 rounded-lg text-xs xl:text-[13px] font-semibold whitespace-nowrap flex items-center gap-1.5 transition-colors shrink-0 ${
                   active
-                    ? 'text-white bg-white/[0.08]'
+                    ? isBrowser
+                      ? 'text-white bg-[#0a1628] border border-[#1793d1]/50'
+                      : 'text-white bg-white/[0.08]'
                     : 'text-slate-400 hover:text-slate-100 hover:bg-white/[0.04]'
                 }`}
               >
-                <Icon className={`w-4 h-4 ${active ? 'text-indigo-400' : 'text-slate-500'}`} />
+                {isBrowser ? (
+                  <img
+                    src="/assets/aistudio/IMG_1299_32f6bc48.png"
+                    alt=""
+                    className="w-4 h-4 object-contain shrink-0"
+                  />
+                ) : (
+                  <Icon className={`w-3.5 h-3.5 xl:w-4 xl:h-4 ${active ? 'text-indigo-400' : 'text-slate-500'}`} />
+                )}
                 <span>{label}</span>
               </button>
             );

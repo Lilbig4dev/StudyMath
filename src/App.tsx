@@ -10,6 +10,7 @@ import { ProfileModal } from './components/ProfileModal';
 import { HtmlRunnerSection } from './components/HtmlRunnerSection';
 import { IsoRunnerSection } from './components/IsoRunnerSection';
 import { WatchSection } from './components/WatchSection';
+import { BrowserSection } from './components/BrowserSection';
 import { useProfile } from './contexts/ProfileContext';
 import { applyTabCloak } from './utils/cloakManager';
 import {
@@ -240,7 +241,9 @@ export default function App() {
       />
 
       <main className="flex-1">
-        {activeTab === 'watch' ? (
+        {activeTab === 'browser' ? (
+          <BrowserSection />
+        ) : activeTab === 'watch' ? (
           <WatchSection />
         ) : activeTab === 'iso-runner' ? (
           <IsoRunnerSection />
