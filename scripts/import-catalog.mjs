@@ -63,6 +63,7 @@ const SOURCE_PRIORITY = {
   gilla: 105,
   truffled: 95,
   basket: 88,
+  doszone: 85,
   noah: 70,
 };
 
@@ -71,9 +72,10 @@ const SOURCE_LABELS = {
   noah: "Noah's Tutoring",
   truffled: 'Truffled',
   basket: 'Basket / Kiwi',
+  doszone: 'DOS Zone',
 };
 
-const POPULAR_BOOST_RE = /(slope|1v1\.lol|ovo|bitlife|coreball|geometry dash|retro bowl|drift hunters|minecraft|eaglercraft|fnaf|five nights|bloons|subway surfers|snow rider|basket random|run 3|cookie clicker|drive mad|monkey mart|polytrack|smash karts|undertale|hollow knight|ultrakill|buckshot roulette|escape road|ragdoll|crazy cattle|balatro|stardew|cuphead|celeste|stanley parable|r\.e\.p\.o|friday night funkin|fnf|happy wheels|papa'?s|moto x3m|getaway shootout|rooftop snipers|fireboy|stickman|temple run|jetpack joyride|crossy road|cut the rope|plants vs zombies|terraria|block blast|suika|melon|people playground|doom|quake|halflife|half-life|portal|superhot|krunker|shell shockers|paper\.io|hole\.io|slither\.io|agar\.io|world's hardest|vex |flappy|tetris|chess|2048|wordle|uno|among us|fall guys|stumble|granny|baldi|time shooter|funny shooter|soccer random|boxing random|volley random|tiny fishing|idle breakout|learn to fly|duck life|henry stickmin|riddle school|age of war|swords and sandals|bad ice cream|jacksmith|fancy pants|super mario|pokemon|sonic|zelda|crash bandicoot|nazi zombies|earn to die|cluster rush|60 seconds|antonblast)/i;
+const POPULAR_BOOST_RE = /(slope|1v1\.lol|ovo|bitlife|coreball|geometry dash|retro bowl|drift hunters|minecraft|eaglercraft|fnaf|five nights|bloons|subway surfers|snow rider|basket random|run 3|cookie clicker|drive mad|monkey mart|polytrack|smash karts|undertale|hollow knight|ultrakill|buckshot roulette|escape road|ragdoll|crazy cattle|balatro|stardew|cuphead|celeste|stanley parable|r\.e\.p\.o|friday night funkin|fnf|happy wheels|papa'?s|moto x3m|getaway shootout|rooftop snipers|fireboy|stickman|temple run|jetpack joyride|crossy road|cut the rope|plants vs zombies|terraria|block blast|suika|melon|people playground|doom|quake|halflife|half-life|portal|superhot|krunker|shell shockers|paper\.io|hole\.io|slither\.io|agar\.io|world's hardest|vex |flappy|tetris|chess|2048|wordle|uno|among us|fall guys|stumble|granny|baldi|time shooter|funny shooter|soccer random|boxing random|volley random|tiny fishing|idle breakout|learn to fly|duck life|henry stickmin|riddle school|age of war|swords and sandals|bad ice cream|jacksmith|fancy pants|super mario|pokemon|sonic|zelda|crash bandicoot|nazi zombies|earn to die|cluster rush|60 seconds|antonblast|wolfenstein|duke nukem|dune ii|dune 2000|command & conquer|red alert|warcraft|heroes of might and magic|diablo|fallout|simcity|civilization|oregon trail|prince of persia|grand theft auto|need for speed|commander keen|jazz jackrabbit|lemmings|x-com|system shock|hexen|heretic|shadow warrior|elder scrolls|daggerfall|arena|tyrian|raptor)/i;
 
 async function fetchNoah() {
   const res = await fetch('https://noahstutoring.academy/js/games.js?v=230', { headers: { 'User-Agent': UA } });
@@ -199,11 +201,234 @@ async function fetchSoundboardSeed() {
   return { all_time: allTime, hot };
 }
 
+const DOSZONE_GENRE_MAP = {
+  fps: 'Shooter',
+  tps: 'Shooter',
+  shmup: 'Shooter',
+  racing: 'Racing',
+  platformer: 'Platformer',
+  sport: 'Sports',
+  puzzle: 'Puzzle & Strategy',
+  chess: 'Puzzle & Strategy',
+  board: 'Puzzle & Strategy',
+  card: 'Puzzle & Strategy',
+  strategy: 'Puzzle & Strategy',
+  rts: 'Puzzle & Strategy',
+  tbs: 'Puzzle & Strategy',
+  wargame: 'Puzzle & Strategy',
+  '4x': 'Puzzle & Strategy',
+  economic: 'Puzzle & Strategy',
+  management: 'Puzzle & Strategy',
+  simulator: 'Sandbox & Sim',
+  'other-sim': 'Sandbox & Sim',
+  rpg: 'Adventure & RPG',
+  'turn-based-rpg': 'Adventure & RPG',
+  'dungeon-crawler': 'Adventure & RPG',
+  adventure: 'Adventure & RPG',
+  quest: 'Adventure & RPG',
+  'text-based': 'Adventure & RPG',
+  arcade: 'Arcade',
+  action: 'Arcade',
+  fighting: 'Arcade',
+  'beat-em-up': 'Arcade',
+  '3d-action': 'Shooter',
+  space: 'Shooter',
+  educational: 'Puzzle & Strategy',
+  fmv: 'Adventure & RPG',
+  compilation: 'Arcade',
+  'windows-31': 'Web Ports',
+  'windows-95': 'Web Ports',
+  'windows-98': 'Web Ports',
+  'games-for-windows': 'Web Ports',
+};
+
+const DOSZONE_NON_GAME_PATHS = new Set([
+  '/',
+  '/account-deletion',
+  '/privacy-policy',
+  '/studio-v8',
+  '/studio',
+  '/offline',
+  '/publish',
+  '/preferences',
+  '/blog',
+  '/faq',
+  '/download',
+  '/top-games',
+  '/mobile',
+  '/mp',
+  '/fr',
+  '/ru',
+  '/support',
+  '/benchmarks',
+  '/dos-zone-manifest',
+  '/multiplayer',
+  '/dmca',
+  '/team',
+  '/3dfx',
+  '/grand-theft-auto-vice-city',
+  '/grand-theft-auto2',
+  '/gta-london',
+  '/grand-theft-auto-london-1969-3dfx',
+]);
+
+async function fetchInBatches(items, batchSize, fn) {
+  const out = [];
+  for (let i = 0; i < items.length; i += batchSize) {
+    const chunk = items.slice(i, i + batchSize);
+    const res = await Promise.all(chunk.map(fn));
+    out.push(...res);
+  }
+  return out;
+}
+
+async function fetchDosZone() {
+  const gameMap = new Map();
+  const letters = ['number', ...'abcdefghijklmnopqrstuvwxyz'.split('')];
+
+  // 1. Fetch all A-Z + # index pages to capture every cataloged DOS Zone game
+  await fetchInBatches(letters, 9, async (letter) => {
+    try {
+      const res = await fetch(`https://dos.zone/starts-with/${letter}/`, {
+        headers: { 'User-Agent': UA },
+      });
+      if (!res.ok) return;
+      const html = await res.text();
+      const re = /<a class="badge[^"]*" href="([^"]+)"[^>]*>([^<]+)<\/a>/g;
+      let m;
+      while ((m = re.exec(html)) !== null) {
+        const slug = normalizePath(m[1]);
+        const title = cleanTitle(m[2]);
+        if (!slug || !title || DOSZONE_NON_GAME_PATHS.has(slug)) continue;
+        if (!gameMap.has(slug)) {
+          gameMap.set(slug, {
+            path: slug,
+            title,
+            category: inferCategory(title, 'Arcade'),
+            thumb: null,
+            isTop: false,
+          });
+        }
+      }
+    } catch {
+      // ignore single letter fetch error
+    }
+  });
+
+  // 2. Supplement with fuzzy-index.json (captures accented titles, Minesweeper, multiplayer entries)
+  try {
+    const fuzzyRes = await fetch('https://dos.zone/fuzzy-index.json', {
+      headers: { 'User-Agent': UA },
+    });
+    if (fuzzyRes.ok) {
+      const fuzzy = await fuzzyRes.json();
+      if (Array.isArray(fuzzy)) {
+        for (const entry of fuzzy) {
+          const slug = normalizePath(entry?.v);
+          const rawTitle = entry?.k?.target;
+          if (!slug || !rawTitle) continue;
+          if (slug.startsWith('/ru/') || slug.startsWith('/fr/') || slug.startsWith('/blog/') || slug.startsWith('/offline/')) {
+            continue;
+          }
+          if (DOSZONE_NON_GAME_PATHS.has(slug)) continue;
+          const title = cleanTitle(rawTitle);
+          if (!title) continue;
+          if (!gameMap.has(slug)) {
+            gameMap.set(slug, {
+              path: slug,
+              title,
+              category: inferCategory(title, 'Arcade'),
+              thumb: null,
+              isTop: false,
+            });
+          }
+        }
+      }
+    }
+  } catch {
+    // non-fatal
+  }
+
+  // 3. Scrape top-games, mobile, mp, and genre pages for custom covers, genres, and top ranking
+  const metaPages = [
+    { url: 'https://dos.zone/top-games/', genre: null, isTop: true },
+    { url: 'https://dos.zone/mobile/', genre: null, isTop: true },
+    { url: 'https://dos.zone/mp/', genre: null, isTop: true },
+    ...Object.keys(DOSZONE_GENRE_MAP).map((g) => ({
+      url: `https://dos.zone/genre/${g}`,
+      genre: g,
+      isTop: false,
+    })),
+  ];
+
+  await fetchInBatches(metaPages, 8, async ({ url, genre, isTop }) => {
+    try {
+      const res = await fetch(url, { headers: { 'User-Agent': UA } });
+      if (!res.ok) return;
+      const html = await res.text();
+      const cardRe =
+        /<a href="([^"]+)" class="game-card[^"]*"[^>]*>[\s\S]*?<img[^>]+src="([^"]+)"[^>]*>[\s\S]*?<h2[^>]*>([\s\S]*?)<\/h2>/g;
+      let m;
+      while ((m = cardRe.exec(html)) !== null) {
+        const slug = normalizePath(m[1]);
+        const imgSrc = m[2];
+        const title = cleanTitle(m[3]);
+        if (!slug || !title || DOSZONE_NON_GAME_PATHS.has(slug)) continue;
+
+        let thumbPath = null;
+        if (imgSrc && !imgSrc.includes('seo_image.jpg')) {
+          if (imgSrc.startsWith('https://dos.zone/')) {
+            thumbPath = imgSrc.slice('https://dos.zone'.length);
+          } else if (imgSrc.startsWith('/')) {
+            thumbPath = imgSrc;
+          }
+        }
+
+        const mappedCat = genre ? DOSZONE_GENRE_MAP[genre] : null;
+        const existing = gameMap.get(slug);
+        if (!existing) {
+          gameMap.set(slug, {
+            path: slug,
+            title,
+            category: mappedCat || inferCategory(title, 'Arcade'),
+            thumb: thumbPath ? { source: 'doszone', path: thumbPath } : null,
+            isTop,
+          });
+        } else {
+          if (thumbPath && !existing.thumb) {
+            existing.thumb = { source: 'doszone', path: thumbPath };
+          }
+          if (mappedCat && (existing.category === 'Arcade' || existing.category === 'Web Ports')) {
+            existing.category = mappedCat;
+          }
+          if (isTop) existing.isTop = true;
+        }
+      }
+    } catch {
+      // ignore single genre fetch error
+    }
+  });
+
+  return Array.from(gameMap.values()).map((g) => ({
+    title: g.title,
+    description: 'Playable classic DOS / Windows browser game imported from DOS Zone',
+    category: g.category,
+    source: 'doszone',
+    subSource: g.isTop ? 'top' : 'archive',
+    path: g.path,
+    thumb: g.thumb,
+    priority: SOURCE_PRIORITY.doszone,
+    thumbPriority: g.thumb ? 84 : -1,
+    extraPop: g.isTop ? 55 : 0,
+  }));
+}
+
 async function main() {
-  console.log('Importing real game, tool, and soundboard catalogs from LILBIG4DEVS, Noah, Basket, and Truffled...');
-  const [gilla, noah, basket, truffled, sbSeed] =
+  console.log('Importing real game, tool, and soundboard catalogs from LILBIG4DEVS, DOS Zone, Noah, Basket, and Truffled...');
+  const [gilla, doszone, noah, basket, truffled, sbSeed] =
     await Promise.all([
       fetchGilla().catch((e) => { console.error('Gilla:', e.message); return []; }),
+      fetchDosZone().catch((e) => { console.error('DOS Zone:', e.message); return []; }),
       fetchNoah().catch((e) => { console.error('Noah:', e.message); return []; }),
       fetchBasket().catch((e) => { console.error('Basket:', e.message); return []; }),
       fetchTruffled().catch((e) => { console.error('Truffled:', e.message); return { games: [], tools: [] }; }),
@@ -211,7 +436,7 @@ async function main() {
     ]);
 
   console.log(
-    `Raw counts -> Gilla:${gilla.length} Noah:${noah.length} Basket:${basket.length} Truffled:${truffled.games.length}+${truffled.tools.length}`
+    `Raw counts -> Gilla:${gilla.length} DOSZone:${doszone.length} Noah:${noah.length} Basket:${basket.length} Truffled:${truffled.games.length}+${truffled.tools.length}`
   );
 
   const allRawGames = [
@@ -219,6 +444,7 @@ async function main() {
     ...noah,
     ...basket,
     ...truffled.games,
+    ...doszone,
   ];
   const byKey = new Map();
 
@@ -245,6 +471,7 @@ async function main() {
         sources: [srcEntry],
         thumb: item.thumb,
         thumbPriority: item.thumb ? (item.thumbPriority ?? item.priority) : -1,
+        extraPop: item.extraPop || 0,
       });
     } else {
       if (!existing.sources.some((s) => s.source === srcEntry.source && s.path === srcEntry.path)) {
@@ -255,6 +482,9 @@ async function main() {
       }
       if (existing.title === existing.title.toLowerCase() && item.title !== item.title.toLowerCase()) {
         existing.title = item.title;
+      }
+      if ((item.extraPop || 0) > existing.extraPop) {
+        existing.extraPop = item.extraPop;
       }
       const tp = item.thumb ? (item.thumbPriority ?? item.priority) : -1;
       if (item.thumb && tp > existing.thumbPriority) {
@@ -269,7 +499,7 @@ async function main() {
   for (const g of byKey.values()) {
     g.sources.sort((a, b) => b.priority - a.priority);
     const uniqueOriginCount = new Set(g.sources.map((s) => s.source)).size;
-    let pop = uniqueOriginCount * 24 + (g.thumb ? 20 : 0) + (g.description ? 15 : 0);
+    let pop = uniqueOriginCount * 24 + (g.thumb ? 20 : 0) + (g.description ? 15 : 0) + (g.extraPop || 0);
     if (POPULAR_BOOST_RE.test(g.title)) pop += 80;
 
     let finalId = g.id || 'game';
@@ -313,6 +543,7 @@ async function main() {
     totalRawEntries: allRawGames.length,
     bySource: {
       gilla: gilla.length,
+      doszone: doszone.length,
       noah: noah.length,
       basket: basket.length,
       truffled: truffled.games.length + truffled.tools.length,

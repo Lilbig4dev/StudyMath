@@ -4,6 +4,7 @@ import {
   resolveSafeUpstreamUrl,
   isAllowedSoundboardMediaUrl,
   extractBasketInnerSrc,
+  extractDosZoneSpecialRedirect,
   rewriteGameHtml,
 } from './htmlRewriter.ts';
 
@@ -78,10 +79,15 @@ describe('rewriteGameHtml', () => {
     assert.ok(out.includes('data-studymath-shim="1"'));
   });
 
-  it('injects base href, CORS anonymous flag, built-in WS routing, auto-join public room, osKey digit fix, smProfile owner sync, hardened WebRTC voice, and strips cloudflareinsights beacon for gilla', () => {
-    const input = `<!doctype html><html><head><title>Gilla</title></head><body><script>const LOCAL_PAGE = /^(localhost|127\\.)/.test(location.hostname); const p = { room: typeof p.room === 'string' ? p.room : '' }; img.src = 'assets/tex/Gilla_LoadingSanta.jpg'; function osKey(id) { const digit = /^[0-9]$/.test(id); return digit; } const TITLE_LOOK = { OWNER: ['#fff', '#000'] }; m.peers.forEach(addPeer); this.ws.onopen = () => { this.open = true; myArea = ''; if (this.wantJoin) this.hello(); }; async function startMic() { return true; } function closePeer(id) { const p = peers.get(id); if (p) { p.pc.close(); peers.delete(id); } }</script><script defer src='https://static.cloudflareinsights.com/beacon.min.js'></script></body></html>`;
+  it('injects base href, CORS anonymous flag, built-in WS routing, auto-join public room, osKey digit fix, smProfile owner sync, hardened WebRTC voice, PC pointer lock, and strips cloudflareinsights beacon for gilla', () => {
+    const input = `<!doctype html><html><head><title>Gilla</title></head><body><script>const LOCAL_PAGE = /^(localhost|127\\.)/.test(location.hostname); const p = { room: typeof p.room === 'string' ? p.room : '' }; function lockPointer() { } const drag = { on: false, x: 0, y: 0, moved: 0 }; renderer.domElement.addEventListener('mousedown', e => { drag.on = true; }); addEventListener('mousemove', e => { if (!drag.on) return; }); addEventListener('mouseup', e => { drag.on = false; }); function updateLookHint() { $('dot').style.display = 'none'; } function backToMenu() { playing = false; } img.src = 'assets/tex/Gilla_LoadingSanta.jpg'; function osKey(id) { const digit = /^[0-9]$/.test(id); return digit; } const TITLE_LOOK = { OWNER: ['#fff', '#000'] }; m.peers.forEach(addPeer); this.ws.onopen = () => { this.open = true; myArea = ''; if (this.wantJoin) this.hello(); }; async function startMic() { return true; } function closePeer(id) { const p = peers.get(id); if (p) { p.pc.close(); peers.delete(id); } }</script><script defer src='https://static.cloudflareinsights.com/beacon.min.js'></script></body></html>`;
     const out = rewriteGameHtml(input, 'gilla');
     assert.ok(out.includes('<base href="https://gillawebxr.pages.dev/">'));
+    assert.ok(out.includes('renderer.domElement.requestPointerLock'));
+    assert.ok(out.includes('e.movementX'));
+    assert.ok(out.includes('pressAt(innerWidth / 2, innerHeight / 2)'));
+    assert.ok(out.includes('pointerlockchange'));
+    assert.ok(out.includes('exitPointerLock'));
     assert.ok(out.includes("img.crossOrigin = 'anonymous'; img.src = 'assets/tex/Gilla_LoadingSanta.jpg'"));
     assert.ok(out.includes('const LOCAL_PAGE = true;'));
     assert.ok(out.includes("room: ''"));
@@ -93,5 +99,47 @@ describe('rewriteGameHtml', () => {
     assert.ok(out.includes('pendingCandidates'));
     assert.ok(out.includes("if (micStream) net.send({ t: 'mute', muted: micMuted });"));
     assert.ok(!out.includes('cloudflareinsights.com'));
+  });
+
+  it('compiles standard doszone jsdos pages into standalone auto-start HTML without portal bloat', () => {
+    const input = `<!doctype html><html><head><title>Doom | DOS games in browser</title><script src="/js/dynamics.js"></script><link rel="stylesheet" href="https://br.cdn.dos.zone/js-dos/latest/js-dos.css"></head><body><div class="portal-navigation">nav</div><div class="page-body"><div class="jsdos" data-url="https://cdn.dos.zone/custom/dos/doom.jsdos" data-bg="https://dos.zone/images/doom.webp"></div></div><script>/* mc.yandex.ru */</script></body></html>`;
+    const out = rewriteGameHtml(input, 'doszone');
+    const cdnTarget = resolveSafeUpstreamUrl('doszone-cdn', '/custom/dos/doom.jsdos');
+    const brTarget = resolveSafeUpstreamUrl('doszone-br', '/js-dos/latest/js-dos.js.ea');
+    assert.equal(cdnTarget?.url, 'https://cdn.dos.zone/custom/dos/doom.jsdos');
+    assert.equal(brTarget?.url, 'https://br.cdn.dos.zone/js-dos/latest/js-dos.js.ea');
+    assert.ok(out.includes('data-doszone-standalone="1"'));
+    assert.ok(out.includes('<title>Doom</title>'));
+    assert.ok(out.includes('/host/doszone-cdn/custom/dos/doom.jsdos'));
+    assert.ok(out.includes('/host/doszone/images/doom.webp'));
+    assert.ok(out.includes('/host/doszone-br/js-dos/latest/js-dos.js.ea'));
+    assert.ok(out.includes('"autoStart":true'));
+    assert.ok(out.includes('"noCloud":true'));
+    assert.ok(!out.includes('dynamics.js'));
+    assert.ok(!out.includes('portal-navigation'));
+    assert.ok(!out.includes('mc.yandex.ru'));
+    assert.ok(out.includes('var IS_DZ=true;'));
+  });
+
+  it('keeps embed rewrite fallback for legacy/non-jsdos doszone pages and resolves crafted/MP/DMCA redirects', () => {
+    const legacyInput = `<!doctype html><html><head><script src="/js/dynamics.js"></script><link rel="stylesheet" href="https://br.cdn.dos.zone/js-dos/latest/js-dos.css"></head><body><div class="jsdos" data-legacy="1" data-url="https://cdn.dos.zone/custom/dos/doom.jsdos"></div><script>/* mc.yandex.ru */</script></body></html>`;
+    const out = rewriteGameHtml(legacyInput, 'doszone');
+    assert.ok(out.includes('data-doszone-embed="1"'));
+    assert.ok(out.includes('src="/host/doszone/js/dynamics.js"'));
+    assert.ok(out.includes('data-url="/host/doszone-cdn/custom/dos/doom.jsdos"'));
+    assert.ok(!out.includes('mc.yandex.ru'));
+
+    assert.equal(
+      extractDosZoneSpecialRedirect(`<iframe data-auth-iframe-src="https://cdn.dos.zone/custom/crafted/dune2/index.html"></iframe>`),
+      '/host/doszone-cdn/custom/crafted/dune2/index.html'
+    );
+    assert.equal(
+      extractDosZoneSpecialRedirect(`<a href="https://dos.zone/mp/?lobby=hldm">Play</a>`),
+      '/host/doszone/mp/?lobby=hldm'
+    );
+    assert.equal(
+      extractDosZoneSpecialRedirect(`<p>Perhaps you meant: <a href="/dos-theft-auto-1997">reGTA Dos</a></p>`),
+      '/host/doszone/dos-theft-auto-1997'
+    );
   });
 });

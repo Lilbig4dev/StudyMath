@@ -316,7 +316,7 @@ export default function App() {
                 </h1>
                 <p className="text-sm text-slate-400 mt-1">
                   {catalog
-                    ? `${catalog.stats.totalUniqueGames.toLocaleString()} real games imported across LILBIG4DEVS, Noah's Tutoring, Basket / Kiwi, and Truffled`
+                    ? `${catalog.stats.totalUniqueGames.toLocaleString()} real games imported across LILBIG4DEVS, DOS Zone, Noah's Tutoring, Basket / Kiwi, and Truffled`
                     : 'Loading imported library...'}
                 </p>
               </div>

@@ -38,6 +38,15 @@ const SAMPLE: CatalogItem[] = [
     thumb: { source: 'basket', path: '/images/coreball.png' },
     sources: [{ s: 'basket', sub: 'kiwi', l: 'Basket / Kiwi', p: '/_/19/' }],
   },
+  {
+    id: 'wolfenstein-3d',
+    title: 'Wolfenstein 3D',
+    desc: 'Classic DOS FPS',
+    cat: 'Shooter',
+    pop: 220,
+    thumb: { source: 'doszone', path: '/images/wolf3d.webp' },
+    sources: [{ s: 'doszone', sub: 'top', l: 'DOS Zone', p: '/wolfenstein-3d-1992' }],
+  },
 ];
 
 describe('catalogUtils', () => {
@@ -68,6 +77,16 @@ describe('catalogUtils', () => {
     });
     assert.deepEqual(bySearch.map((g) => g.id), ['slope']);
 
+    const byDosZone = filterAndSortCatalog(SAMPLE, {
+      search: '',
+      source: 'doszone',
+      category: 'All',
+      favoritesOnly: false,
+      favoriteIds: new Set(),
+      sort: 'popular',
+    });
+    assert.deepEqual(byDosZone.map((g) => g.id), ['wolfenstein-3d']);
+
     const byFav = filterAndSortCatalog(SAMPLE, {
       search: '',
       source: 'all',
@@ -88,7 +107,7 @@ describe('catalogUtils', () => {
       favoriteIds: new Set(),
       sort: 'az',
     });
-    assert.deepEqual(az.map((g) => g.id), ['coreball', 'ovo', 'slope']);
+    assert.deepEqual(az.map((g) => g.id), ['coreball', 'ovo', 'slope', 'wolfenstein-3d']);
 
     const bySources = filterAndSortCatalog(SAMPLE, {
       search: '',

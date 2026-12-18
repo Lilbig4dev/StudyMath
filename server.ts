@@ -2,11 +2,15 @@ import express from 'express';
 import http from 'node:http';
 import path from 'node:path';
 import fs from 'node:fs';
+import { spawn } from 'node:child_process';
+import { Readable } from 'node:stream';
+import type { ReadableStream as WebReadableStream } from 'node:stream/web';
 import { fileURLToPath } from 'node:url';
 import {
   resolveSafeUpstreamUrl,
   isAllowedSoundboardMediaUrl,
   extractBasketInnerSrc,
+  extractDosZoneSpecialRedirect,
   rewriteGameHtml,
   isValidSource,
   type GameSourceId,
@@ -19,6 +23,42 @@ import { isAllowedVideoUrl, parseVideoLink } from './src/utils/videoLinkParser.t
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 3000);
 const IS_PROD = process.env.NODE_ENV === 'production';
+
+const PUBLIC_DATA_DIR = path.resolve(__dirname, 'public', 'data');
+const DIST_DATA_DIR = path.resolve(__dirname, 'dist', 'data');
+let catalogBuildPromise: Promise<void> | null = null;
+
+function findDataFile(fileName: string): string | null {
+  const pub = path.join(PUBLIC_DATA_DIR, fileName);
+  if (fs.existsSync(pub)) return pub;
+  const distFile = path.join(DIST_DATA_DIR, fileName);
+  if (fs.existsSync(distFile)) return distFile;
+  return null;
+}
+
+function ensureCatalogFiles(): Promise<void> {
+  if (findDataFile('catalog.json') && findDataFile('soundboard-seed.json')) {
+    return Promise.resolve();
+  }
+  if (catalogBuildPromise) return catalogBuildPromise;
+
+  const scriptPath = path.resolve(__dirname, 'scripts', 'import-catalog.mjs');
+  catalogBuildPromise = new Promise<void>((resolve, reject) => {
+    const child = spawn(process.execPath, [scriptPath], {
+      cwd: __dirname,
+      stdio: 'inherit',
+    });
+    child.on('error', reject);
+    child.on('exit', (code) => {
+      if (code === 0) resolve();
+      else reject(new Error(`Catalog import exited with code ${code}`));
+    });
+  }).finally(() => {
+    catalogBuildPromise = null;
+  });
+
+  return catalogBuildPromise;
+}
 
 const UA =
   'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
@@ -62,6 +102,138 @@ function setCachedImage(key: string, buf: Buffer, contentType: string) {
   imageCache.set(key, { buf, contentType });
 }
 
+// Fast bounded caches for DOS Zone standalone HTML, js-dos v8 engine, and small .jsdos bundles
+const DOSZONE_HTML_TTL_MS = 60 * 60 * 1000;
+const DOSZONE_HTML_MAX = 400;
+const dosZoneHtmlCache = new Map<string, { html?: string; redirect?: string; expiresAt: number }>();
+
+function getCachedDosZonePage(key: string) {
+  const hit = dosZoneHtmlCache.get(key);
+  if (!hit) return null;
+  if (Date.now() > hit.expiresAt) {
+    dosZoneHtmlCache.delete(key);
+    return null;
+  }
+  dosZoneHtmlCache.delete(key);
+  dosZoneHtmlCache.set(key, hit);
+  return hit;
+}
+
+function setCachedDosZonePage(key: string, entry: { html?: string; redirect?: string }) {
+  if (dosZoneHtmlCache.size >= DOSZONE_HTML_MAX) {
+    const oldest = dosZoneHtmlCache.keys().next().value;
+    if (oldest) dosZoneHtmlCache.delete(oldest);
+  }
+  dosZoneHtmlCache.set(key, { ...entry, expiresAt: Date.now() + DOSZONE_HTML_TTL_MS });
+}
+
+interface CachedBinaryAsset {
+  buf: Buffer;
+  contentType: string;
+}
+
+const DOSZONE_ENGINE_MAX_BYTES = 35 * 1024 * 1024;
+const dosZoneEngineCache = new Map<string, CachedBinaryAsset>();
+let dosZoneEngineBytes = 0;
+
+function getCachedEngineAsset(key: string): CachedBinaryAsset | null {
+  const hit = dosZoneEngineCache.get(key);
+  if (!hit) return null;
+  dosZoneEngineCache.delete(key);
+  dosZoneEngineCache.set(key, hit);
+  return hit;
+}
+
+function setCachedEngineAsset(key: string, buf: Buffer, contentType: string) {
+  if (buf.byteLength > 10 * 1024 * 1024) return;
+  const prev = dosZoneEngineCache.get(key);
+  if (prev) {
+    dosZoneEngineBytes -= prev.buf.byteLength;
+    dosZoneEngineCache.delete(key);
+  }
+  while (dosZoneEngineBytes + buf.byteLength > DOSZONE_ENGINE_MAX_BYTES && dosZoneEngineCache.size > 0) {
+    const oldestKey = dosZoneEngineCache.keys().next().value;
+    if (!oldestKey) break;
+    const evicted = dosZoneEngineCache.get(oldestKey);
+    if (evicted) dosZoneEngineBytes -= evicted.buf.byteLength;
+    dosZoneEngineCache.delete(oldestKey);
+  }
+  dosZoneEngineCache.set(key, { buf, contentType });
+  dosZoneEngineBytes += buf.byteLength;
+}
+
+const DOSZONE_BUNDLE_MAX_ITEM_BYTES = 16 * 1024 * 1024;
+const DOSZONE_BUNDLE_MAX_TOTAL_BYTES = 120 * 1024 * 1024;
+const dosZoneBundleCache = new Map<string, CachedBinaryAsset>();
+let dosZoneBundleBytes = 0;
+
+function getCachedBundleAsset(key: string): CachedBinaryAsset | null {
+  const hit = dosZoneBundleCache.get(key);
+  if (!hit) return null;
+  dosZoneBundleCache.delete(key);
+  dosZoneBundleCache.set(key, hit);
+  return hit;
+}
+
+function setCachedBundleAsset(key: string, buf: Buffer, contentType: string) {
+  if (buf.byteLength > DOSZONE_BUNDLE_MAX_ITEM_BYTES) return;
+  const prev = dosZoneBundleCache.get(key);
+  if (prev) {
+    dosZoneBundleBytes -= prev.buf.byteLength;
+    dosZoneBundleCache.delete(key);
+  }
+  while (dosZoneBundleBytes + buf.byteLength > DOSZONE_BUNDLE_MAX_TOTAL_BYTES && dosZoneBundleCache.size > 0) {
+    const oldestKey = dosZoneBundleCache.keys().next().value;
+    if (!oldestKey) break;
+    const evicted = dosZoneBundleCache.get(oldestKey);
+    if (evicted) dosZoneBundleBytes -= evicted.buf.byteLength;
+    dosZoneBundleCache.delete(oldestKey);
+  }
+  dosZoneBundleCache.set(key, { buf, contentType });
+  dosZoneBundleBytes += buf.byteLength;
+}
+
+function resolveBinaryContentType(source: GameSourceId, cleanPath: string, upstreamType: string): string {
+  const pathOnly = cleanPath.split('?')[0].toLowerCase();
+  if (pathOnly.endsWith('.wasm') || pathOnly.endsWith('.wasm.ea')) return 'application/wasm';
+  if (pathOnly.endsWith('.js') || pathOnly.endsWith('.js.ea') || pathOnly.endsWith('.mjs')) {
+    return 'application/javascript; charset=utf-8';
+  }
+  if (pathOnly.endsWith('.css')) return 'text/css; charset=utf-8';
+  if (pathOnly.endsWith('.jsdos') || pathOnly.endsWith('.zip')) return 'application/zip';
+  return upstreamType || 'application/octet-stream';
+}
+
+const CORE_JSDOS_FILES = [
+  '/js-dos/latest/js-dos.css',
+  '/js-dos/latest/js-dos.js.ea',
+  '/js-dos/latest/emulators/emulators.js.ea',
+  '/js-dos/latest/emulators/wlibzip.js.ea',
+  '/js-dos/latest/emulators/wlibzip.wasm.ea',
+  '/js-dos/latest/emulators/wdosbox.js.ea',
+  '/js-dos/latest/emulators/wdosbox.wasm.ea',
+  '/js-dos/latest/emulators/wdosbox-x.js.ea',
+  '/js-dos/latest/emulators/wdosbox-x.wasm.ea',
+];
+
+async function warmDosZoneEngine() {
+  await Promise.allSettled(
+    CORE_JSDOS_FILES.map(async (assetPath) => {
+      const target = resolveSafeUpstreamUrl('doszone-br', assetPath);
+      if (!target || getCachedEngineAsset(target.cleanPath)) return;
+      const res = await fetch(target.url, {
+        headers: upstreamHeaders('doszone-br'),
+        redirect: 'follow',
+        signal: AbortSignal.timeout(15000),
+      });
+      if (!res.ok) return;
+      const buf = Buffer.from(await res.arrayBuffer());
+      const ct = resolveBinaryContentType('doszone-br', target.cleanPath, res.headers.get('content-type') || '');
+      setCachedEngineAsset(target.cleanPath, buf, ct);
+    })
+  );
+}
+
 function upstreamHeaders(source: GameSourceId, reqHeaders?: express.Request['headers']): Record<string, string> {
   const headers: Record<string, string> = {
     'User-Agent': UA,
@@ -69,6 +241,15 @@ function upstreamHeaders(source: GameSourceId, reqHeaders?: express.Request['hea
   };
   if (source === 'basket') {
     headers.Cookie = 'kiwi_basket_unlocked=1';
+  }
+  if (
+    source === 'doszone' ||
+    source === 'doszone-cdn' ||
+    source === 'doszone-br' ||
+    source === 'doszone-uploads'
+  ) {
+    headers.Origin = 'https://dos.zone';
+    headers.Referer = 'https://dos.zone/';
   }
   if (reqHeaders?.range && typeof reqHeaders.range === 'string') {
     headers.Range = reqHeaders.range;
@@ -106,6 +287,35 @@ async function startServer() {
   const gillaWs = attachGillaWebSocketServer(httpServer);
   const devscordWs = attachDevscordWebSocketServer(httpServer);
 
+  // Warm/restore catalog files and js-dos v8 engine assets automatically on startup
+  void ensureCatalogFiles().catch((err) => {
+    console.error('Startup catalog import error:', err);
+  });
+  void warmDosZoneEngine().catch(() => {
+    // Non-fatal: assets still cache lazily on first game launch
+  });
+
+  app.get('/data/:file(catalog\\.json|soundboard-seed\\.json)', async (req, res) => {
+    const fileName = String(req.params.file || '');
+    try {
+      let filePath = findDataFile(fileName);
+      if (!filePath) {
+        await ensureCatalogFiles();
+        filePath = findDataFile(fileName);
+      }
+      if (!filePath) {
+        res.status(503).json({ error: 'Catalog is not available yet.' });
+        return;
+      }
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.setHeader('Cache-Control', 'public, max-age=300');
+      res.sendFile(filePath);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to load catalog data';
+      res.status(500).json({ error: msg });
+    }
+  });
+
   app.get('/api/status', (_req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     res.json({
@@ -141,21 +351,89 @@ async function startServer() {
       return;
     }
 
+    const hasRangeHeader = typeof req.headers.range === 'string';
+    if (req.method === 'GET' && !hasRangeHeader) {
+      if (target.source === 'doszone') {
+        const cachedPage = getCachedDosZonePage(target.cleanPath);
+        if (cachedPage?.redirect) {
+          res.redirect(302, cachedPage.redirect);
+          return;
+        }
+        if (cachedPage?.html) {
+          res.status(200);
+          res.setHeader('Content-Type', 'text/html; charset=utf-8');
+          res.setHeader('Cache-Control', 'public, max-age=300');
+          res.send(cachedPage.html);
+          return;
+        }
+      } else if (target.source === 'doszone-br' && /^\/js-dos\//i.test(target.cleanPath)) {
+        const cachedEngine = getCachedEngineAsset(target.cleanPath);
+        if (cachedEngine) {
+          res.status(200);
+          res.setHeader('Content-Type', cachedEngine.contentType);
+          res.setHeader('Content-Length', String(cachedEngine.buf.byteLength));
+          res.setHeader('Cache-Control', 'public, max-age=86400');
+          res.send(cachedEngine.buf);
+          return;
+        }
+      } else if (
+        (target.source === 'doszone-cdn' || target.source === 'doszone-br' || target.source === 'doszone-uploads') &&
+        target.cleanPath.toLowerCase().includes('.jsdos')
+      ) {
+        const bundleKey = `${target.source}:${target.cleanPath}`;
+        const cachedBundle = getCachedBundleAsset(bundleKey);
+        if (cachedBundle) {
+          res.status(200);
+          res.setHeader('Content-Type', cachedBundle.contentType);
+          res.setHeader('Content-Length', String(cachedBundle.buf.byteLength));
+          res.setHeader('Accept-Ranges', 'bytes');
+          res.setHeader('Cache-Control', 'public, max-age=86400');
+          res.send(cachedBundle.buf);
+          return;
+        }
+      }
+    }
+
+    const connectAbort = new AbortController();
+    const connectTimer = setTimeout(() => connectAbort.abort(), 20000);
     try {
       const upstream = await fetch(target.url, {
+        method: req.method === 'HEAD' ? 'HEAD' : 'GET',
         headers: upstreamHeaders(target.source, req.headers),
         redirect: 'follow',
-        signal: AbortSignal.timeout(25000),
+        signal: connectAbort.signal,
       });
+      clearTimeout(connectTimer);
 
       if (!upstream.ok && upstream.status !== 206) {
         res.status(upstream.status).send(`Upstream returned HTTP ${upstream.status}`);
         return;
       }
 
-      const contentType = upstream.headers.get('content-type') || 'application/octet-stream';
+      if (req.method === 'HEAD') {
+        res.status(upstream.status);
+        const ct = resolveBinaryContentType(
+          target.source,
+          target.cleanPath,
+          upstream.headers.get('content-type') || ''
+        );
+        const ce = upstream.headers.get('content-encoding');
+        const cl = upstream.headers.get('content-length');
+        const ar = upstream.headers.get('accept-ranges');
+        const cr = upstream.headers.get('content-range');
+        const dl = upstream.headers.get('x-download-url');
+        res.setHeader('Content-Type', ct);
+        if (cl && !ce) res.setHeader('Content-Length', cl);
+        if (ar) res.setHeader('Accept-Ranges', ar);
+        if (cr) res.setHeader('Content-Range', cr);
+        if (dl) res.setHeader('X-Download-URL', dl);
+        res.end();
+        return;
+      }
+
+      const rawContentType = upstream.headers.get('content-type') || 'application/octet-stream';
       const isHtml =
-        contentType.toLowerCase().includes('text/html') ||
+        rawContentType.toLowerCase().includes('text/html') ||
         target.cleanPath.endsWith('.html') ||
         target.cleanPath.endsWith('/');
 
@@ -167,6 +445,16 @@ async function startServer() {
           const inner = extractBasketInnerSrc(html);
           if (inner) {
             res.redirect(302, `/host/basket${inner}`);
+            return;
+          }
+        }
+
+        // Unwrap crafted HTML games, multiplayer lobbies, and DMCA alternate links on DOS Zone
+        if (target.source === 'doszone') {
+          const specialRedirect = extractDosZoneSpecialRedirect(html);
+          if (specialRedirect) {
+            setCachedDosZonePage(target.cleanPath, { redirect: specialRedirect });
+            res.redirect(302, specialRedirect);
             return;
           }
         }
@@ -187,10 +475,14 @@ async function startServer() {
         }
 
         const isIsolatedWasmTool =
-          target.source === 'truffled' &&
-          /^\/tools\/(playjs|dolphin|axa|eden|vita3k)\//i.test(target.cleanPath);
+          (target.source === 'truffled' &&
+            /^\/tools\/(playjs|dolphin|axa|eden|vita3k)\//i.test(target.cleanPath)) ||
+          (target.source === 'doszone' && /^\/(vcmi|vcsky)\//i.test(target.cleanPath));
 
         const rewritten = rewriteGameHtml(html, target.source);
+        if (target.source === 'doszone') {
+          setCachedDosZonePage(target.cleanPath, { html: rewritten });
+        }
         res.status(200);
         res.setHeader('Content-Type', 'text/html; charset=utf-8');
         res.setHeader('Cache-Control', 'public, max-age=300');
@@ -202,13 +494,33 @@ async function startServer() {
         return;
       }
 
-      // Binary / JS / CSS / WASM / .swf / .data / .pck / media passthrough
+      // Binary / JS / CSS / WASM / .swf / .data / .pck / .jsdos / media passthrough
       const isIsolatedWasmAsset =
-        target.source === 'truffled' &&
-        /^\/tools\/(playjs|dolphin|axa|eden|vita3k)\//i.test(target.cleanPath);
+        (target.source === 'truffled' &&
+          /^\/tools\/(playjs|dolphin|axa|eden|vita3k)\//i.test(target.cleanPath)) ||
+        (target.source === 'doszone' && /^\/(vcmi|vcsky)\//i.test(target.cleanPath));
+      const resolvedCt = resolveBinaryContentType(target.source, target.cleanPath, rawContentType);
+      const upstreamEncoding = upstream.headers.get('content-encoding');
+      const rawLength = Number(upstream.headers.get('content-length') || '0');
+      const isEngineAsset =
+        target.source === 'doszone-br' &&
+        /^\/js-dos\//i.test(target.cleanPath) &&
+        upstream.status === 200 &&
+        !hasRangeHeader;
+      const isCacheableBundle =
+        (target.source === 'doszone-cdn' || target.source === 'doszone-br' || target.source === 'doszone-uploads') &&
+        target.cleanPath.toLowerCase().includes('.jsdos') &&
+        upstream.status === 200 &&
+        !hasRangeHeader &&
+        rawLength > 0 &&
+        rawLength <= DOSZONE_BUNDLE_MAX_ITEM_BYTES;
+
       res.status(upstream.status);
-      res.setHeader('Content-Type', contentType);
-      res.setHeader('Cache-Control', 'public, max-age=3600');
+      res.setHeader('Content-Type', resolvedCt);
+      res.setHeader(
+        'Cache-Control',
+        target.source.startsWith('doszone-') ? 'public, max-age=86400' : 'public, max-age=3600'
+      );
       if (isIsolatedWasmAsset) {
         res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
         res.setHeader('Cross-Origin-Embedder-Policy', 'credentialless');
@@ -217,12 +529,47 @@ async function startServer() {
       if (contentRange) res.setHeader('Content-Range', contentRange);
       const acceptRanges = upstream.headers.get('accept-ranges');
       if (acceptRanges) res.setHeader('Accept-Ranges', acceptRanges);
+      const downloadUrl = upstream.headers.get('x-download-url');
+      if (downloadUrl) res.setHeader('X-Download-URL', downloadUrl);
+
+      if (isEngineAsset || isCacheableBundle) {
+        const buf = Buffer.from(await upstream.arrayBuffer());
+        if (isEngineAsset) {
+          setCachedEngineAsset(target.cleanPath, buf, resolvedCt);
+        } else {
+          setCachedBundleAsset(`${target.source}:${target.cleanPath}`, buf, resolvedCt);
+        }
+        res.setHeader('Content-Length', String(buf.byteLength));
+        res.send(buf);
+        return;
+      }
+
+      // Only pass upstream Content-Length when upstream was NOT compressed (fetch auto-decompresses br/gzip)
+      if (rawLength > 0 && !upstreamEncoding) {
+        res.setHeader('Content-Length', String(rawLength));
+      }
+
+      if (upstream.body) {
+        const nodeStream = Readable.fromWeb(upstream.body as unknown as WebReadableStream<Uint8Array>);
+        nodeStream.on('error', () => {
+          if (!res.headersSent) res.status(502);
+          res.end();
+        });
+        nodeStream.pipe(res);
+        return;
+      }
 
       const arrayBuf = await upstream.arrayBuffer();
+      res.setHeader('Content-Length', String(arrayBuf.byteLength));
       res.send(Buffer.from(arrayBuf));
     } catch (err) {
+      clearTimeout(connectTimer);
       const msg = err instanceof Error ? err.message : 'Failed to load game asset';
-      res.status(502).send(`Game loader error: ${msg}`);
+      if (!res.headersSent) {
+        res.status(502).send(`Game loader error: ${msg}`);
+      } else {
+        res.end();
+      }
     }
   });
 

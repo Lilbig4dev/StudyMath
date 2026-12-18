@@ -80,6 +80,7 @@ export const GAME_CATEGORIES = [
 export const SOURCE_FILTERS: { id: 'all' | SourceKey; label: string }[] = [
   { id: 'all', label: 'All Libraries' },
   { id: 'gilla', label: 'LILBIG4DEVS' },
+  { id: 'doszone', label: 'DOS Zone' },
   { id: 'noah', label: "Noah's Tutoring" },
   { id: 'basket', label: 'Basket / Kiwi' },
   { id: 'truffled', label: 'Truffled' },
