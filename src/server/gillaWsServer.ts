@@ -456,15 +456,11 @@ export function attachGillaWebSocketServer(httpServer: HttpServer) {
 
         case 'area': {
           const updated = manager.setPlayerArea(playerId, msg.a);
-          if (updated) {
-            if (updated.switchToCode) {
-              handleJoinOrSwitchRoom(client, updated.switchToCode);
-            } else if (updated.monsterChanged || updated.splashChanged) {
-              broadcastRoomModes(updated.room, {
-                monster: updated.monsterChanged,
-                splash: updated.splashChanged,
-              });
-            }
+          if (updated && (updated.monsterChanged || updated.splashChanged)) {
+            broadcastRoomModes(updated.room, {
+              monster: updated.monsterChanged,
+              splash: updated.splashChanged,
+            });
           }
           break;
         }

@@ -484,25 +484,20 @@ export class GillaRoomManager {
   }
 
   /**
-   * Keeps the Main Room (`PUB*`) strictly non-mode: only players inside dedicated mode servers
-   * (`MONSTER*`, `SPLASH*`) or explicitly inside that mode's area within a private room are counted.
+   * Recomputes mode states for the room.
+   * Players in the Main Room ('base' or '') NEVER count toward Be The Monster or Don't Splash,
+   * ensuring 2 players must actually enter the mode together before it unlocks or starts.
    */
   recomputeRoomModes(room: GillaRoom, now = Date.now()): { monsterChanged: boolean; splashChanged: boolean } {
-    const isMainPub = /^PUB\d{1,3}$/.test(room.code);
-    const isMonsterServer = /^MONSTER\d{1,3}$/.test(room.code);
-    const isSplashServer = /^SPLASH\d{1,3}$/.test(room.code);
+    const monsterIds = [...room.players.values()]
+      .filter((p) => p.area === 'monster')
+      .map((p) => p.id)
+      .sort((a, b) => a - b);
 
-    const monsterIds = isMainPub || isSplashServer
-      ? []
-      : isMonsterServer
-        ? [...room.players.keys()].sort((a, b) => a - b)
-        : [...room.players.values()].filter((p) => p.area === 'monster').map((p) => p.id).sort((a, b) => a - b);
-
-    const splashIds = isMainPub || isMonsterServer
-      ? []
-      : isSplashServer
-        ? [...room.players.keys()].sort((a, b) => a - b)
-        : [...room.players.values()].filter((p) => p.area === 'splash').map((p) => p.id).sort((a, b) => a - b);
+    const splashIds = [...room.players.values()]
+      .filter((p) => p.area === 'splash')
+      .map((p) => p.id)
+      .sort((a, b) => a - b);
 
     const monsterSet = new Set(monsterIds);
     const splashSet = new Set(splashIds);
@@ -619,7 +614,6 @@ export class GillaRoomManager {
     room: GillaRoom;
     monsterChanged: boolean;
     splashChanged: boolean;
-    switchToCode: string | null;
   } | null {
     const room = this.getPlayerRoom(playerId);
     const player = room?.players.get(playerId);
@@ -627,35 +621,8 @@ export class GillaRoomManager {
     const nextArea = sanitizeArea(areaRaw);
     player.area = nextArea;
 
-    if (this.isAutoModeRoutedRoom(room.code)) {
-      if (nextArea === 'monster' && !/^MONSTER\d{1,3}$/.test(room.code)) {
-        return {
-          room,
-          monsterChanged: false,
-          splashChanged: false,
-          switchToCode: this.pickOrCreatePoolRoomCode('MONSTER'),
-        };
-      }
-      if (nextArea === 'splash' && !/^SPLASH\d{1,3}$/.test(room.code)) {
-        return {
-          room,
-          monsterChanged: false,
-          splashChanged: false,
-          switchToCode: this.pickOrCreatePoolRoomCode('SPLASH'),
-        };
-      }
-      if ((nextArea === 'base' || nextArea === '') && !/^PUB\d{1,3}$/.test(room.code)) {
-        return {
-          room,
-          monsterChanged: false,
-          splashChanged: false,
-          switchToCode: this.pickOrCreatePoolRoomCode('PUB'),
-        };
-      }
-    }
-
     const changes = this.recomputeRoomModes(room, now);
-    return { room, ...changes, switchToCode: null };
+    return { room, ...changes };
   }
 
   castVote(

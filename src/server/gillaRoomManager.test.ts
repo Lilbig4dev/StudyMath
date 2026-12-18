@@ -95,44 +95,43 @@ describe('GillaRoomManager', () => {
     assert.equal(mgr.getTotalOnlineCount(), 0);
   });
 
-  it('keeps Main Room (PUB1) isolated from game modes and routes Be The Monster players into dedicated MONSTER1 server', () => {
+  it('keeps players in the same room while strictly isolating game modes from Main Room players', () => {
     const mgr = new GillaRoomManager();
     const t0 = 10_000;
     const p1 = mgr.allocatePlayerId();
     const p2 = mgr.allocatePlayerId();
 
-    const j1 = mgr.joinRoom(p1, '', { deviceId: 'dev1', name: 'P1' }, t0);
-    const j2 = mgr.joinRoom(p2, '', { deviceId: 'dev2', name: 'P2' }, t0 + 10);
+    const j1 = mgr.joinRoom(p1, 'SQUAD99', { deviceId: 'dev1', name: 'P1' }, t0);
+    const j2 = mgr.joinRoom(p2, 'SQUAD99', { deviceId: 'dev2', name: 'P2' }, t0 + 10);
     assert.equal(j1.ok && j2.ok, true);
     if (!j1.ok || !j2.ok) return;
-    assert.equal(j1.room.code, 'PUB1');
+    assert.equal(j1.room.code, 'SQUAD99');
+    assert.equal(j2.room.code, 'SQUAD99');
+    assert.equal(j2.peers.length, 1);
+    assert.equal(j2.peers[0].id, p1);
     assert.equal(j1.room.monster.enough, false);
 
-    // P1 goes into Be The Monster while P2 stays in Main Room (base): P1 gets dedicated MONSTER1 server with only 1 player -> enough=false
+    // P1 steps into Be The Monster while P2 stays in Main Room (base):
+    // Both stay in SQUAD99, but P2 in base does NOT count toward Monster -> enough=false
     const a1 = mgr.setPlayerArea(p1, 'monster', t0 + 20);
-    assert.equal(a1?.switchToCode, 'MONSTER1');
-    const m1 = mgr.joinRoom(p1, a1!.switchToCode!, { deviceId: 'dev1' }, t0 + 21);
-    assert.equal(m1.ok, true);
-    if (!m1.ok) return;
-    assert.equal(m1.room.code, 'MONSTER1');
-    assert.equal(m1.room.monster.enough, false);
-    assert.deepEqual(m1.room.monster.who, [p1]);
+    assert.ok(a1);
+    assert.equal(a1.room.code, 'SQUAD99');
+    assert.equal(a1.room.monster.enough, false);
+    assert.deepEqual(a1.room.monster.who, [p1]);
 
-    // P2 stays in Main Room PUB1 -> still NOT counted in MONSTER1
+    // P2 stays in Main Room base -> still NOT counted
     mgr.setPlayerArea(p2, 'base', t0 + 25);
-    assert.equal(m1.room.monster.enough, false);
+    assert.equal(mgr.getPlayerRoom(p2)?.code, 'SQUAD99');
+    assert.equal(a1.room.monster.enough, false);
 
-    // P2 also enters Be The Monster -> routed to MONSTER1 -> now 2 players in MONSTER1 -> enough=true
+    // P2 also enters Be The Monster -> now 2 players inside monster -> enough=true!
     const a2 = mgr.setPlayerArea(p2, 'monster', t0 + 30);
-    assert.equal(a2?.switchToCode, 'MONSTER1');
-    const m2 = mgr.joinRoom(p2, a2!.switchToCode!, { deviceId: 'dev2' }, t0 + 31);
-    assert.equal(m2.ok, true);
-    if (!m2.ok) return;
-    assert.equal(m2.room.code, 'MONSTER1');
-    assert.equal(m2.room.monster.enough, true);
-    assert.deepEqual(m2.room.monster.who, [p1, p2]);
+    assert.ok(a2);
+    assert.equal(a2.room.code, 'SQUAD99');
+    assert.equal(a2.room.monster.enough, true);
+    assert.deepEqual(a2.room.monster.who, [p1, p2]);
 
-    // Voting starts countdown and launches Monster hunt in MONSTER1
+    // Voting starts countdown and launches Monster hunt
     const v1 = mgr.castVote(p1, 'monster', 1, t0 + 100);
     assert.ok(v1?.changed);
     assert.ok(v1.room.monster.voteEndsAt > t0 + 100);
@@ -151,32 +150,33 @@ describe('GillaRoomManager', () => {
     assert.equal(v1.room.monster.phase, 2);
     assert.equal(v1.room.monster.winner, 1);
 
-    // Walking back to Base returns player cleanly to Main Room PUB1
+    // Walking back to Base keeps player in SQUAD99, but clears them from monster mode
     const back = mgr.setPlayerArea(p1, 'base', t0 + 35_000);
-    assert.equal(back?.switchToCode, 'PUB1');
+    assert.ok(back);
+    assert.equal(back.room.code, 'SQUAD99');
+    assert.equal(back.room.monster.enough, false);
+    assert.deepEqual(back.room.monster.who, [p2]);
   });
 
-  it('routes Don\'t Splash to dedicated SPLASH1 server without pulling Main Room players', () => {
+  it('runs Don\'t Splash with players in the same room while excluding Main Room players', () => {
     const mgr = new GillaRoomManager();
     const t0 = 50_000;
     const p1 = mgr.allocatePlayerId();
     const p2 = mgr.allocatePlayerId();
     const p3 = mgr.allocatePlayerId();
 
-    mgr.joinRoom(p1, '', { deviceId: 'd1' }, t0);
-    mgr.joinRoom(p2, '', { deviceId: 'd2' }, t0 + 10);
-    mgr.joinRoom(p3, '', { deviceId: 'd3' }, t0 + 15); // p3 stays in Main Room PUB1
+    const j1 = mgr.joinRoom(p1, 'PUB1', { deviceId: 'd1' }, t0);
+    const j2 = mgr.joinRoom(p2, 'PUB1', { deviceId: 'd2' }, t0 + 10);
+    const j3 = mgr.joinRoom(p3, 'PUB1', { deviceId: 'd3' }, t0 + 15); // p3 stays in Main Room
+    assert.equal(j1.ok && j2.ok && j3.ok, true);
+    if (!j1.ok || !j2.ok || !j3.ok) return;
 
-    const a1 = mgr.setPlayerArea(p1, 'splash', t0 + 20);
-    const a2 = mgr.setPlayerArea(p2, 'splash', t0 + 30);
-    assert.equal(a1?.switchToCode, 'SPLASH1');
-    assert.equal(a2?.switchToCode, 'SPLASH1');
-    const s1 = mgr.joinRoom(p1, a1!.switchToCode!, { deviceId: 'd1' }, t0 + 21);
-    const s2 = mgr.joinRoom(p2, a2!.switchToCode!, { deviceId: 'd2' }, t0 + 31);
-    assert.equal(s1.ok && s2.ok, true);
-    if (!s1.ok || !s2.ok) return;
+    mgr.setPlayerArea(p1, 'splash', t0 + 20);
+    const s2 = mgr.setPlayerArea(p2, 'splash', t0 + 30);
+    assert.ok(s2);
+    assert.equal(s2.room.code, 'PUB1');
 
-    assert.deepEqual(s2.room.splash.who, [p1, p2]); // p3 in PUB1 is excluded
+    assert.deepEqual(s2.room.splash.who, [p1, p2]); // p3 in Main Room (base) is excluded
 
     const sv1 = mgr.castVote(p1, 'splash', 0, t0 + 100);
     assert.ok(sv1?.changed);
