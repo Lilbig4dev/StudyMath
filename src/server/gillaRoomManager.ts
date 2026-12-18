@@ -17,6 +17,7 @@ export interface GillaPlayerProfile {
   giant: boolean;
   muted: boolean;
   area: GillaArea;
+  lastState: Record<string, unknown> | null;
 }
 
 export interface GillaMonsterModeState {
@@ -1119,6 +1120,7 @@ export class GillaRoomManager {
       giant: existingPlayer?.giant || false,
       muted: existingPlayer?.muted || false,
       area: existingPlayer?.area || '',
+      lastState: existingPlayer?.lastState || null,
     };
 
     const peers = [...targetRoom.players.values()].filter((p) => p.id !== playerId);
@@ -1183,6 +1185,13 @@ export class GillaRoomManager {
     if (typeof patch.mon === 'string' && patch.mon.length <= 24) player.mon = patch.mon;
     if (patch.title !== undefined) player.title = patch.title;
     return player;
+  }
+
+  setPlayerState(playerId: number, state: Record<string, unknown>): void {
+    const player = this.getPlayer(playerId);
+    if (player) {
+      player.lastState = state;
+    }
   }
 
   setDoorState(playerId: number, doorIndex: number, open: boolean): GillaRoom | null {

@@ -252,6 +252,20 @@ export function attachGillaWebSocketServer(httpServer: HttpServer) {
       state: createInitialRoomState(result.room),
     });
 
+    // Replay latest peer transforms immediately so peers appear on frame 0 without waiting
+    for (const peer of result.peers) {
+      if (peer.lastState) {
+        safeSend(client.ws, { t: 'state', id: peer.id, s: peer.lastState });
+      }
+    }
+    if (result.player.lastState) {
+      broadcastToRoom(peerIds, client.playerId, {
+        t: 'state',
+        id: client.playerId,
+        s: result.player.lastState,
+      });
+    }
+
     // Sync updated player counts & mode states (`enough`, `who`) to everyone in the room
     broadcastRoomModes(result.room, { monster: true, splash: true });
 
@@ -364,6 +378,7 @@ export function attachGillaWebSocketServer(httpServer: HttpServer) {
         case 'state': {
           const room = manager.getPlayerRoom(playerId);
           if (!room || !msg.s || typeof msg.s !== 'object') return;
+          manager.setPlayerState(playerId, msg.s as Record<string, unknown>);
           broadcastToRoom(room.players.keys(), playerId, {
             t: 'state',
             id: playerId,
@@ -672,6 +687,19 @@ export function attachGillaWebSocketServer(httpServer: HttpServer) {
     }
   }, 400);
   tickTimer.unref();
+
+  const wsHeartbeat = setInterval(() => {
+    for (const client of clients.values()) {
+      if (client.ws.readyState === WebSocket.OPEN) {
+        try {
+          client.ws.ping();
+        } catch {
+          // ignore
+        }
+      }
+    }
+  }, 20_000);
+  wsHeartbeat.unref();
 
   return {
     getStatus: () => ({

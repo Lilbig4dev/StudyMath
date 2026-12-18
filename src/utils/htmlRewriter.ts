@@ -548,10 +548,18 @@ document.addEventListener('pointerlockchange', () => updateLookHint());`
       /function\s+osKey\s*\(\s*id\s*\)\s*\{/,
       `function osKey(id) { id = String(id == null ? '' : id).replace(/^"+|"+$/g, '').trim();`
     );
-    // Sync mic mute state with room peers immediately after joining
+    // Sync mic mute state, immediate transform, and current area with room peers immediately after joining
     out = out.replace(
       /m\.peers\.forEach\(addPeer\);/,
-      `m.peers.forEach(addPeer); if (micStream) net.send({ t: 'mute', muted: micMuted });`
+      `m.peers.forEach(addPeer); if (micStream) net.send({ t: 'mute', muted: micMuted }); try { if (playing && !waitingSpawn) { const __a = lobbyNow(); myArea = __a; areaSentAt = clock.t; net.send({ t: 'area', a: __a }); } if (playing && typeof sendState === 'function') { sendTimer = 1; sendState(1); } } catch {}`
+    );
+    out = out.replace(
+      /case 'join': addPeer\(m\); redrawComputers\(\); break;/,
+      `case 'join': addPeer(m); redrawComputers(); try { if (playing && typeof sendState === 'function') { sendTimer = 1; sendState(1); } } catch {} break;`
+    );
+    out = out.replace(
+      /code === 4001 \? 15000 : 4000/g,
+      `code === 4001 ? 1500 : 350`
     );
     // Blue (OWNER) tag directly above the player's actual name
     out = out.replace(

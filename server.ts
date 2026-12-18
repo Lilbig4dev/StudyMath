@@ -216,6 +216,28 @@ const CORE_JSDOS_FILES = [
   '/js-dos/latest/emulators/wdosbox-x.wasm.ea',
 ];
 
+const GILLA_HTML_TTL_MS = 10 * 60 * 1000;
+let gillaHtmlCache: { html: string; expiresAt: number } | null = null;
+
+async function warmGillaHtml(): Promise<string | null> {
+  const now = Date.now();
+  if (gillaHtmlCache && now < gillaHtmlCache.expiresAt) {
+    return gillaHtmlCache.html;
+  }
+  const target = resolveSafeUpstreamUrl('gilla', '/');
+  if (!target) return null;
+  const res = await fetch(target.url, {
+    headers: upstreamHeaders('gilla'),
+    redirect: 'follow',
+    signal: AbortSignal.timeout(15000),
+  });
+  if (!res.ok) return null;
+  const rawHtml = await res.text();
+  const rewritten = rewriteGameHtml(rawHtml, 'gilla');
+  gillaHtmlCache = { html: rewritten, expiresAt: Date.now() + GILLA_HTML_TTL_MS };
+  return rewritten;
+}
+
 async function warmDosZoneEngine() {
   await Promise.allSettled(
     CORE_JSDOS_FILES.map(async (assetPath) => {
@@ -294,6 +316,9 @@ async function startServer() {
   void warmDosZoneEngine().catch(() => {
     // Non-fatal: assets still cache lazily on first game launch
   });
+  void warmGillaHtml().catch(() => {
+    // Non-fatal: Gilla HTML caches lazily on first game launch
+  });
 
   app.get('/data/:file(catalog\\.json|soundboard-seed\\.json)', async (req, res) => {
     const fileName = String(req.params.file || '');
@@ -353,7 +378,15 @@ async function startServer() {
 
     const hasRangeHeader = typeof req.headers.range === 'string';
     if (req.method === 'GET' && !hasRangeHeader) {
-      if (target.source === 'doszone') {
+      if (target.source === 'gilla' && (target.cleanPath === '/' || target.cleanPath === '/index.html')) {
+        if (gillaHtmlCache && Date.now() < gillaHtmlCache.expiresAt) {
+          res.status(200);
+          res.setHeader('Content-Type', 'text/html; charset=utf-8');
+          res.setHeader('Cache-Control', 'public, max-age=300');
+          res.send(gillaHtmlCache.html);
+          return;
+        }
+      } else if (target.source === 'doszone') {
         const cachedPage = getCachedDosZonePage(target.cleanPath);
         if (cachedPage?.redirect) {
           res.redirect(302, cachedPage.redirect);
@@ -482,6 +515,8 @@ async function startServer() {
         const rewritten = rewriteGameHtml(html, target.source);
         if (target.source === 'doszone') {
           setCachedDosZonePage(target.cleanPath, { html: rewritten });
+        } else if (target.source === 'gilla' && (target.cleanPath === '/' || target.cleanPath === '/index.html')) {
+          gillaHtmlCache = { html: rewritten, expiresAt: Date.now() + GILLA_HTML_TTL_MS };
         }
         res.status(200);
         res.setHeader('Content-Type', 'text/html; charset=utf-8');

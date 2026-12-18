@@ -223,4 +223,20 @@ describe('GillaRoomManager', () => {
     assert.equal(tick.launchRoom, 'MMW1');
     assert.equal(mgr.serializeMmwForPlayer(p1, t0 + 6000).you, true);
   });
+
+  it('caches each player transform state so newly joining peers see existing players immediately', () => {
+    const mgr = new GillaRoomManager();
+    const p1 = mgr.allocatePlayerId();
+    const p2 = mgr.allocatePlayerId();
+
+    mgr.joinRoom(p1, 'PUB1', { deviceId: 'd1', name: 'First' });
+    const sampleState = { h: [1, 2, 3, 0, 0, 0, 1], l: [0, 1, 0, 0, 0, 0, 1], r: [0, 1, 0, 0, 0, 0, 1] };
+    mgr.setPlayerState(p1, sampleState);
+
+    const joinRes = mgr.joinRoom(p2, 'PUB1', { deviceId: 'd2', name: 'Second' });
+    assert.equal(joinRes.ok, true);
+    if (!joinRes.ok) return;
+    assert.equal(joinRes.peers.length, 1);
+    assert.deepEqual(joinRes.peers[0].lastState, sampleState);
+  });
 });
