@@ -1,6 +1,18 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { GillaRoomManager, MAX_PLAYERS_PER_ROOM } from './gillaRoomManager.ts';
+import {
+  GillaRoomManager,
+  MAX_PLAYERS_PER_ROOM,
+  MMW_ARENA_ROOM,
+  MMW_COUNTDOWN_MS,
+  MMW_LOBBY_ROOM,
+  MODE_ALL_VOTED_CAP_MS,
+  MODE_OVER_MS,
+  MODE_VOTE_MS,
+  SPLASH_READY_MS,
+  serializeMonsterMode,
+  serializeSplashMode,
+} from './gillaRoomManager.ts';
 
 describe('GillaRoomManager', () => {
   it('auto-joins players into the same public room when room code is empty', () => {
@@ -95,148 +107,169 @@ describe('GillaRoomManager', () => {
     assert.equal(mgr.getTotalOnlineCount(), 0);
   });
 
-  it('keeps players in the same room while strictly isolating game modes from Main Room players', () => {
+  it('keeps players in the same lobby while strictly excluding Main Room players from Be The Monster count and starting rounds when 2 enter', () => {
     const mgr = new GillaRoomManager();
-    const t0 = 10_000;
     const p1 = mgr.allocatePlayerId();
     const p2 = mgr.allocatePlayerId();
+    let t = 1_000_000;
 
-    const j1 = mgr.joinRoom(p1, 'SQUAD99', { deviceId: 'dev1', name: 'P1' }, t0);
-    const j2 = mgr.joinRoom(p2, 'SQUAD99', { deviceId: 'dev2', name: 'P2' }, t0 + 10);
-    assert.equal(j1.ok && j2.ok, true);
-    if (!j1.ok || !j2.ok) return;
-    assert.equal(j1.room.code, 'SQUAD99');
-    assert.equal(j2.room.code, 'SQUAD99');
-    assert.equal(j2.peers.length, 1);
-    assert.equal(j2.peers[0].id, p1);
-    assert.equal(j1.room.monster.enough, false);
+    mgr.joinRoom(p1, '', { deviceId: 'd1', name: 'P1' }, t);
+    mgr.joinRoom(p2, '', { deviceId: 'd2', name: 'P2' }, t);
 
-    // P1 steps into Be The Monster while P2 stays in Main Room (base):
-    // Both stay in SQUAD99, but P2 in base does NOT count toward Monster -> enough=false
-    const a1 = mgr.setPlayerArea(p1, 'monster', t0 + 20);
-    assert.ok(a1);
-    assert.equal(a1.room.code, 'SQUAD99');
-    assert.equal(a1.room.monster.enough, false);
-    assert.deepEqual(a1.room.monster.who, [p1]);
+    // p1 in Base (Main Room), p2 in Be The Monster -> enough MUST be false
+    mgr.setPlayerArea(p1, 'base', t);
+    mgr.setPlayerArea(p2, 'monster', t);
+    const room = mgr.getPlayerRoom(p1)!;
+    assert.equal(room.code, 'PUB1');
 
-    // P2 stays in Main Room base -> still NOT counted
-    mgr.setPlayerArea(p2, 'base', t0 + 25);
-    assert.equal(mgr.getPlayerRoom(p2)?.code, 'SQUAD99');
-    assert.equal(a1.room.monster.enough, false);
+    let wire = serializeMonsterMode(room, t);
+    assert.equal(wire.enough, false);
+    assert.deepEqual(wire.who, [p2]);
+    assert.equal(wire.votes.length, 4);
 
-    // P2 also enters Be The Monster -> now 2 players inside monster -> enough=true!
-    const a2 = mgr.setPlayerArea(p2, 'monster', t0 + 30);
-    assert.ok(a2);
-    assert.equal(a2.room.code, 'SQUAD99');
-    assert.equal(a2.room.monster.enough, true);
-    assert.deepEqual(a2.room.monster.who, [p1, p2]);
+    // p1 walks into Be The Monster (still same lobby PUB1) -> enough becomes true
+    mgr.setPlayerArea(p1, 'monster', t);
+    wire = serializeMonsterMode(room, t);
+    assert.equal(wire.enough, true);
+    assert.deepEqual(wire.who, [p1, p2]);
 
-    // Voting starts countdown and launches Monster hunt
-    const v1 = mgr.castVote(p1, 'monster', 1, t0 + 100);
-    assert.ok(v1?.changed);
-    assert.ok(v1.room.monster.voteEndsAt > t0 + 100);
+    // First vote starts 20s countdown
+    mgr.castVote(p1, 'monster', 2, t);
+    wire = serializeMonsterMode(room, t);
+    assert.equal(wire.voteLeft, MODE_VOTE_MS);
+    assert.equal(wire.votes[2], 1);
 
-    const tickStart = mgr.tickRoomModes(v1.room, v1.room.monster.voteEndsAt + 1);
-    assert.equal(tickStart.monsterUpdated, true);
-    assert.ok(tickStart.knivesStarted);
-    assert.equal(v1.room.monster.phase, 1);
-    assert.equal(v1.room.monster.map, 1);
-    assert.deepEqual(Object.values(v1.room.monster.players).sort(), [1, 3]);
+    // Second vote (all in mode voted) caps countdown to 3s so the round starts fast
+    mgr.castVote(p2, 'monster', 2, t);
+    wire = serializeMonsterMode(room, t);
+    assert.equal(wire.voteLeft, MODE_ALL_VOTED_CAP_MS);
+    assert.equal(wire.votes[2], 2);
 
-    // Ape gets caught -> monster wins (winner=1, phase=2)
-    const apeId = Number(Object.entries(v1.room.monster.players).find(([, r]) => r === 1)?.[0]);
-    const deadRes = mgr.markMonsterPlayerDead(apeId, t0 + 30_000);
-    assert.ok(deadRes?.changed);
-    assert.equal(v1.room.monster.phase, 2);
-    assert.equal(v1.room.monster.winner, 1);
+    // Advance past countdown -> phase 1 hunt begins + knives spawn payload
+    t += MODE_ALL_VOTED_CAP_MS + 10;
+    const events = mgr.tickRoomModes(t);
+    assert.equal(events.length, 1);
+    assert.equal(events[0].modeChanged, true);
+    assert.ok(events[0].knivesPayload);
 
-    // Walking back to Base keeps player in SQUAD99, but clears them from monster mode
-    const back = mgr.setPlayerArea(p1, 'base', t0 + 35_000);
-    assert.ok(back);
-    assert.equal(back.room.code, 'SQUAD99');
-    assert.equal(back.room.monster.enough, false);
-    assert.deepEqual(back.room.monster.who, [p2]);
+    wire = serializeMonsterMode(room, t);
+    assert.equal(wire.phase, 1);
+    assert.equal(wire.map, 2);
+    assert.ok(wire.huntLeft > 0);
+    assert.equal(wire.players[String(wire.monster)], 3);
+
+    // Knife pickup + 5 stabs defeat monster -> phase 2 over -> resets to phase 0
+    const apeId = wire.monster === p1 ? p2 : p1;
+    const knife = mgr.takeMonsterKnife(apeId, 0);
+    assert.ok(knife);
+    for (let s = 1; s <= 5; s++) {
+      const stab = mgr.stabMonster(apeId, wire.monster, t);
+      assert.ok(stab);
+      assert.equal(stab.n, s);
+      assert.equal(stab.monsterDown, s === 5);
+    }
+
+    wire = serializeMonsterMode(room, t);
+    assert.equal(wire.phase, 2);
+    assert.equal(wire.winner, 2);
+
+    t += MODE_OVER_MS + 10;
+    mgr.tickRoomModes(t);
+    wire = serializeMonsterMode(room, t);
+    assert.equal(wire.phase, 0);
+    assert.equal(wire.enough, true);
   });
 
-  it('runs Don\'t Splash with players in the same room while excluding Main Room players', () => {
+  it("isolates Don't Splash from Base/Monster and runs full round lifecycle with generated spots and sinking platforms", () => {
     const mgr = new GillaRoomManager();
-    const t0 = 50_000;
     const p1 = mgr.allocatePlayerId();
     const p2 = mgr.allocatePlayerId();
     const p3 = mgr.allocatePlayerId();
+    let t = 2_000_000;
 
-    const j1 = mgr.joinRoom(p1, 'PUB1', { deviceId: 'd1' }, t0);
-    const j2 = mgr.joinRoom(p2, 'PUB1', { deviceId: 'd2' }, t0 + 10);
-    const j3 = mgr.joinRoom(p3, 'PUB1', { deviceId: 'd3' }, t0 + 15); // p3 stays in Main Room
-    assert.equal(j1.ok && j2.ok && j3.ok, true);
-    if (!j1.ok || !j2.ok || !j3.ok) return;
+    mgr.joinRoom(p1, '', { deviceId: 'd1' }, t);
+    mgr.joinRoom(p2, '', { deviceId: 'd2' }, t);
+    mgr.joinRoom(p3, '', { deviceId: 'd3' }, t);
 
-    mgr.setPlayerArea(p1, 'splash', t0 + 20);
-    const s2 = mgr.setPlayerArea(p2, 'splash', t0 + 30);
-    assert.ok(s2);
-    assert.equal(s2.room.code, 'PUB1');
+    // p1 in base, p2 in monster, p3 in splash -> nobody has enough yet
+    mgr.setPlayerArea(p1, 'base', t);
+    mgr.setPlayerArea(p2, 'monster', t);
+    mgr.setPlayerArea(p3, 'splash', t);
 
-    assert.deepEqual(s2.room.splash.who, [p1, p2]); // p3 in Main Room (base) is excluded
+    const room = mgr.getPlayerRoom(p1)!;
+    assert.equal(serializeSplashMode(room, t).who.length >= 2, false);
+    assert.deepEqual(serializeSplashMode(room, t).who, [p3]);
+    assert.equal(serializeMonsterMode(room, t).enough, false);
 
-    const sv1 = mgr.castVote(p1, 'splash', 0, t0 + 100);
-    assert.ok(sv1?.changed);
-    const sv2 = mgr.castVote(p2, 'splash', 2, t0 + 150);
-    assert.ok(sv2?.changed);
+    // p1 moves from base into splash -> 2 in splash, vote timer activates
+    mgr.setPlayerArea(p1, 'splash', t);
+    mgr.castVote(p1, 'splash', 1, t);
+    let splashWire = serializeSplashMode(room, t);
+    assert.deepEqual(splashWire.who, [p1, p3]);
+    assert.equal(splashWire.voteLeft, MODE_VOTE_MS);
 
-    const readyTick = mgr.tickRoomModes(s2.room, s2.room.splash.voteEndsAt + 1);
-    assert.equal(readyTick.splashUpdated, true);
-    assert.equal(s2.room.splash.phase, 1);
-    assert.ok(s2.room.splash.spots.length > 10);
-    assert.equal(s2.room.splash.states[String(p1)], 1);
-    assert.equal(s2.room.splash.states[String(p2)], 1);
-    assert.equal(s2.room.splash.states[String(p3)], undefined);
+    mgr.castVote(p3, 'splash', 1, t);
+    splashWire = serializeSplashMode(room, t);
+    assert.equal(splashWire.voteLeft, MODE_ALL_VOTED_CAP_MS);
 
-    const raceTick = mgr.tickRoomModes(s2.room, s2.room.splash.phaseEndsAt + 1);
-    assert.equal(raceTick.splashUpdated, true);
-    assert.equal(s2.room.splash.phase, 2);
+    t += MODE_ALL_VOTED_CAP_MS + 10;
+    mgr.tickRoomModes(t);
+    splashWire = serializeSplashMode(room, t);
+    assert.equal(splashWire.phase, 1); // get ready
+    assert.equal(splashWire.round, 1);
+    assert.ok(splashWire.spots.length > 20);
 
-    mgr.markSplashThrough(p1, t0 + 10_000);
-    mgr.markSplashDied(p2, t0 + 10_500);
-    assert.equal(s2.room.splash.phase, 3);
+    t += SPLASH_READY_MS + 10;
+    mgr.tickRoomModes(t);
+    splashWire = serializeSplashMode(room, t);
+    assert.equal(splashWire.phase, 2); // racing
+    assert.ok(splashWire.phaseLeft > 0);
+
+    // p1 reaches finish, p3 falls in water -> p1 wins game (1 survivor -> phase 4)
+    mgr.markSplashThrough(p1, t);
+    mgr.markSplashDied(p3, t);
+    splashWire = serializeSplashMode(room, t);
+    assert.equal(splashWire.phase, 4);
+    assert.equal(splashWire.states[String(p1)], 2);
+    assert.equal(splashWire.states[String(p3)], 4);
   });
 
-  it('pairs any 2 players across different rooms in dedicated Mod Menu Wars server', () => {
-    const mgr = new GillaRoomManager();
-    const t0 = 100_000;
-    const p1 = mgr.allocatePlayerId();
-    const p2 = mgr.allocatePlayerId();
-
-    mgr.joinRoom(p1, 'PUB1', { deviceId: 'd1' }, t0);
-    mgr.joinRoom(p2, 'SECRET', { deviceId: 'd2' }, t0);
-
-    const q1 = mgr.joinMmwQueue(p1, t0 + 10);
-    assert.equal(q1.moveToRoom, 'MMWLOBBY');
-    assert.equal(mgr.serializeMmwForPlayer(p1, t0 + 10).startsLeft, 0);
-
-    const q2 = mgr.joinMmwQueue(p2, t0 + 20);
-    assert.equal(q2.moveToRoom, 'MMWLOBBY');
-    assert.ok(mgr.serializeMmwForPlayer(p2, t0 + 20).startsLeft > 0);
-
-    const tick = mgr.tickMmw(t0 + 6000);
-    assert.equal(tick.changed, true);
-    assert.deepEqual(tick.launchPlayerIds, [p1, p2]);
-    assert.equal(tick.launchRoom, 'MMW1');
-    assert.equal(mgr.serializeMmwForPlayer(p1, t0 + 6000).you, true);
-  });
-
-  it('caches each player transform state so newly joining peers see existing players immediately', () => {
+  it('pairs Mod Menu Wars players across rooms into MMWLOBBY and MMW1 and caches player lastState', () => {
     const mgr = new GillaRoomManager();
     const p1 = mgr.allocatePlayerId();
     const p2 = mgr.allocatePlayerId();
+    let t = 3_000_000;
 
-    mgr.joinRoom(p1, 'PUB1', { deviceId: 'd1', name: 'First' });
-    const sampleState = { h: [1, 2, 3, 0, 0, 0, 1], l: [0, 1, 0, 0, 0, 0, 1], r: [0, 1, 0, 0, 0, 0, 1] };
+    mgr.joinRoom(p1, '', { deviceId: 'd1' }, t);
+    mgr.joinRoom(p2, 'PRIV9', { deviceId: 'd2' }, t);
+
+    const sampleState = { h: [1, 2, 3, 0, 0, 0, 1], l: [0, 0, 0, 0, 0, 0, 1], r: [0, 0, 0, 0, 0, 0, 1] };
     mgr.setPlayerState(p1, sampleState);
+    assert.deepEqual(mgr.getPlayer(p1)?.lastState, sampleState);
 
-    const joinRes = mgr.joinRoom(p2, 'PUB1', { deviceId: 'd2', name: 'Second' });
-    assert.equal(joinRes.ok, true);
-    if (!joinRes.ok) return;
-    assert.equal(joinRes.peers.length, 1);
-    assert.deepEqual(joinRes.peers[0].lastState, sampleState);
+    const j1 = mgr.joinMmwQueue(p1, t);
+    assert.equal(j1.targetRoomCode, MMW_LOBBY_ROOM);
+    const j2 = mgr.joinMmwQueue(p2, t);
+    assert.equal(j2.targetRoomCode, MMW_LOBBY_ROOM);
+
+    mgr.joinRoom(p1, MMW_LOBBY_ROOM, { deviceId: 'd1' }, t);
+    mgr.joinRoom(p2, MMW_LOBBY_ROOM, { deviceId: 'd2' }, t);
+
+    let state = mgr.serializeMmwFor(p1, t);
+    assert.equal(state.phase, 0);
+    assert.equal(state.you, true);
+    assert.equal(state.startsLeft, MMW_COUNTDOWN_MS);
+
+    t += MMW_COUNTDOWN_MS + 10;
+    const tick = mgr.tickMmw(t);
+    assert.deepEqual(tick.moveToArena.sort((a, b) => a - b), [p1, p2]);
+    state = mgr.serializeMmwFor(p1, t);
+    assert.equal(state.phase, 1);
+    assert.equal(state.room, MMW_ARENA_ROOM);
+    assert.equal(state.you, true);
+
+    mgr.joinRoom(p1, MMW_ARENA_ROOM, { deviceId: 'd1' }, t);
+    const leave = mgr.leaveMmwQueue(p1, t);
+    assert.equal(leave.returnRoomCode, '');
   });
 });

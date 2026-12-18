@@ -1,7 +1,23 @@
 export const MAX_PLAYERS_PER_ROOM = 10;
 export const PUBLIC_ROOM_PREFIX = 'PUB';
 
-export type GillaArea = '' | 'base' | 'monster' | 'splash' | 'traitor';
+export const MONSTER_MAP_COUNT = 4;
+export const SPLASH_MAP_COUNT = 3;
+export const MODE_VOTE_MS = 20_000;
+export const MODE_ALL_VOTED_CAP_MS = 3_000;
+export const MONSTER_HUNT_MS = 120_000;
+export const MODE_OVER_MS = 6_000;
+export const SPLASH_READY_MS = 5_000;
+export const SPLASH_RESULTS_MS = 3_500;
+export const SPLASH_MAX_ROUNDS = 7;
+
+export const MMW_LOBBY_ROOM = 'MMWLOBBY';
+export const MMW_ARENA_ROOM = 'MMW1';
+export const MMW_COUNTDOWN_MS = 5_000;
+export const MMW_ROUND_MS = 180_000;
+export const MMW_OVER_MS = 3_500;
+
+export type GillaArea = 'base' | 'monster' | 'splash' | 'traitor' | '';
 
 export interface GillaPlayerProfile {
   id: number;
@@ -17,28 +33,26 @@ export interface GillaPlayerProfile {
   giant: boolean;
   muted: boolean;
   area: GillaArea;
-  lastState: Record<string, unknown> | null;
+  lastState: unknown | null;
 }
 
 export interface GillaMonsterModeState {
   phase: 0 | 1 | 2;
   map: number;
   round: number;
-  votes: [number, number, number, number];
+  votes: number[];
   votesBy: Record<string, number>;
-  enough: boolean;
   monster: number;
-  players: Record<string, number>;
-  winner: number;
+  lastMonsterId: number;
+  players: Record<string, number>; // 1=alive ape, 2=dead/caught, 3=monster
+  winner: number; // 0=none, 1=monster, 2=apes
   turns: number[];
   voteEndsAt: number;
   huntEndsAt: number;
   overEndsAt: number;
-  who: number[];
   knifeSeed: number;
   knivesTaken: Record<number, number>;
-  monsterStabs: number;
-  lastStabAt: number;
+  stabs: number;
 }
 
 export interface GillaSplashModeState {
@@ -46,14 +60,13 @@ export interface GillaSplashModeState {
   map: number;
   round: number;
   starts: number;
-  votes: [number, number, number];
+  votes: number[];
   votesBy: Record<string, number>;
-  states: Record<string, number>;
+  states: Record<string, number>; // 1=racing, 2=through, 3=timed out, 4=died
   voteEndsAt: number;
   phaseEndsAt: number;
   spots: Array<[number, number, number, number]>;
   layouts: number;
-  who: number[];
   sinkAt: Record<number, number>;
 }
 
@@ -110,7 +123,7 @@ export interface GillaWelcomeState {
 
 export interface GillaMmwWireState {
   t: 'mmw';
-  phase: number;
+  phase: 0 | 1 | 2;
   queue: number[];
   players: number[];
   room: string;
@@ -125,7 +138,7 @@ export interface JoinRoomResult {
   room: GillaRoom;
   player: GillaPlayerProfile;
   peers: GillaPlayerProfile[];
-  previousRoom: { code: string; remainingPeerIds: number[]; remainingRoom: GillaRoom } | null;
+  previousRoom: { code: string; remainingPeerIds: number[] } | null;
 }
 
 export interface JoinRoomError {
@@ -133,20 +146,67 @@ export interface JoinRoomError {
   error: string;
 }
 
-export const MONSTER_MAP_COUNT = 4;
-export const SPLASH_MAP_COUNT = 3;
-export const VOTE_DURATION_MS = 20_000;
-export const ALL_VOTED_CAP_MS = 3_000;
-export const MONSTER_HUNT_MS = 120_000;
-export const MODE_OVER_MS = 6_000;
-export const SPLASH_READY_MS = 5_000;
-export const SPLASH_ROUND_OVER_MS = 4_000;
-export const MMW_COUNTDOWN_MS = 5_000;
-export const MMW_ROUND_MS = 180_000;
+export interface RoomTickEvents {
+  room: GillaRoom;
+  modeChanged: boolean;
+  knivesPayload?: { t: 'knives'; round: number; map: number; seed: number; taken: Record<number, number> };
+}
 
-export function sanitizeArea(raw: unknown): GillaArea {
-  if (raw === 'base' || raw === 'monster' || raw === 'splash' || raw === 'traitor') return raw;
-  return '';
+export interface MmwTickResult {
+  changed: boolean;
+  moveToLobby: number[];
+  moveToArena: number[];
+  moveToPublic: number[];
+}
+
+// Pool rects from Gilla's GillaSplashDirector local coordinate frame (relative to [-150, 0, -60])
+export const SPLASH_POOL_RECTS: Array<{ x: number; z: number; width: number; height: number; startX: number; endX: number }> = [
+  { x: -42, z: 9.5, width: 84, height: 112, startX: 0, endX: 17 },
+  { x: -25, z: 153.5, width: 84, height: 112, startX: 17, endX: 1 },
+  { x: -41, z: 297.5, width: 84, height: 112, startX: 1, endX: 0 },
+];
+
+export function raceSecondsForRound(round: number): number {
+  return Math.max(30, 58 - Math.max(0, round - 1) * 4);
+}
+
+export function generateSplashSpots(round: number, mapIndex: number, seed: number): Array<[number, number, number, number]> {
+  const pool = SPLASH_POOL_RECTS[(Math.max(1, round) - 1) % SPLASH_POOL_RECTS.length];
+  let s = ((seed | 0) + round * 7919 + mapIndex * 104729) >>> 0 || 1;
+  const rand = () => {
+    s = (s * 1664525 + 1013904223) >>> 0;
+    return s / 4294967296;
+  };
+
+  const spots: Array<[number, number, number, number]> = [];
+  const zMin = pool.z + 6;
+  const zMax = pool.z + pool.height - 6;
+  const span = zMax - zMin;
+  const steps = 15 + Math.min(round, 5);
+
+  // Main guaranteed crossing chain across the pool (with safe keeper islands at key intervals)
+  const lanes = [-1, 0, 1];
+  for (const lane of lanes) {
+    for (let i = 0; i <= steps; i++) {
+      const t = i / steps;
+      const baseCenter = pool.startX + (pool.endX - pool.startX) * t;
+      const laneOffset = lane * (9 + rand() * 5);
+      const jitterX = (rand() - 0.5) * 4.2;
+      const x = Math.max(pool.x + 6, Math.min(pool.x + pool.width - 6, baseCenter + laneOffset + jitterX));
+      const z = zMin + t * span + (rand() - 0.5) * 1.8;
+      // Keeper (non-sinking) platforms appear in early/late spots or randomly; earlier rounds have bigger pads
+      const isSafe = i === 0 || i === steps || i % 5 === 0;
+      const kind = isSafe
+        ? [17, 16, 15, 20][Math.floor(rand() * 4)] // splash_K30..K80 (non-sinking)
+        : round <= 2
+          ? [3, 4, 5, 7, 9][Math.floor(rand() * 5)] // larger S50..S80, R47, R58
+          : [1, 2, 3, 6, 7, 11][Math.floor(rand() * 6)]; // tighter S30..S50, R35, R47, B8
+      const yaw = Math.round((rand() - 0.5) * 30);
+      spots.push([kind, Math.round(x * 100) / 100, Math.round(z * 100) / 100, yaw]);
+    }
+  }
+
+  return spots;
 }
 
 export function sanitizeRoomCode(raw: unknown): string {
@@ -178,49 +238,61 @@ export function sanitizeCosmetics(raw: unknown): string[] {
     .slice(0, 16);
 }
 
-export function createMonsterModeState(): GillaMonsterModeState {
+export function sanitizeArea(raw: unknown): GillaArea {
+  if (raw === 'base' || raw === 'monster' || raw === 'splash' || raw === 'traitor') return raw;
+  return '';
+}
+
+function createEmptyMonsterMode(): GillaMonsterModeState {
   return {
     phase: 0,
     map: -1,
     round: 0,
-    votes: [0, 0, 0, 0],
+    votes: new Array(MONSTER_MAP_COUNT).fill(0),
     votesBy: {},
-    enough: false,
     monster: 0,
+    lastMonsterId: 0,
     players: {},
     winner: 0,
     turns: [],
     voteEndsAt: 0,
     huntEndsAt: 0,
     overEndsAt: 0,
-    who: [],
-    knifeSeed: 0,
+    knifeSeed: 1,
     knivesTaken: {},
-    monsterStabs: 0,
-    lastStabAt: 0,
+    stabs: 0,
   };
 }
 
-export function createSplashModeState(): GillaSplashModeState {
+function createEmptySplashMode(): GillaSplashModeState {
   return {
     phase: 0,
     map: -1,
     round: 0,
     starts: 0,
-    votes: [0, 0, 0],
+    votes: new Array(SPLASH_MAP_COUNT).fill(0),
     votesBy: {},
     states: {},
     voteEndsAt: 0,
     phaseEndsAt: 0,
     spots: [],
     layouts: 0,
-    who: [],
     sinkAt: {},
   };
 }
 
+export function getAreaPlayerIds(room: GillaRoom, area: 'monster' | 'splash'): number[] {
+  const ids: number[] = [];
+  for (const player of room.players.values()) {
+    if (player.area === area) ids.push(player.id);
+  }
+  ids.sort((a, b) => a - b);
+  return ids;
+}
+
 export function serializeMonsterMode(room: GillaRoom, now = Date.now()): GillaMonsterWireState {
   const m = room.monster;
+  const who = getAreaPlayerIds(room, 'monster');
   return {
     m: 'monster',
     phase: m.phase,
@@ -228,24 +300,27 @@ export function serializeMonsterMode(room: GillaRoom, now = Date.now()): GillaMo
     round: m.round,
     votes: [...m.votes],
     votesBy: { ...m.votesBy },
-    enough: m.enough,
+    enough: who.length >= 2,
     monster: m.monster,
     players: { ...m.players },
     winner: m.winner,
     turns: [...m.turns],
-    voteLeft: m.voteEndsAt > now ? m.voteEndsAt - now : 0,
-    huntLeft: m.huntEndsAt > now ? m.huntEndsAt - now : 0,
-    overLeft: m.overEndsAt > now ? m.overEndsAt - now : 0,
-    who: [...m.who],
+    voteLeft: m.voteEndsAt > now ? Math.max(0, m.voteEndsAt - now) : 0,
+    huntLeft: m.huntEndsAt > now ? Math.max(0, m.huntEndsAt - now) : 0,
+    overLeft: m.overEndsAt > now ? Math.max(0, m.overEndsAt - now) : 0,
+    who,
   };
 }
 
 export function serializeSplashMode(room: GillaRoom, now = Date.now()): GillaSplashWireState {
   const s = room.splash;
+  const who = getAreaPlayerIds(room, 'splash');
   const sink: Record<string, number> = {};
-  for (const [k, at] of Object.entries(s.sinkAt)) {
-    const age = Math.max(0, now - at);
-    if (age < 15_000) sink[k] = age;
+  for (const [idx, startedAt] of Object.entries(s.sinkAt)) {
+    const age = now - startedAt;
+    if (age >= 0 && age <= 25_000) {
+      sink[idx] = age;
+    }
   }
   return {
     m: 'splash',
@@ -256,86 +331,86 @@ export function serializeSplashMode(room: GillaRoom, now = Date.now()): GillaSpl
     votes: [...s.votes],
     votesBy: { ...s.votesBy },
     states: { ...s.states },
-    voteLeft: s.voteEndsAt > now ? s.voteEndsAt - now : 0,
-    phaseLeft: s.phaseEndsAt > now ? s.phaseEndsAt - now : 0,
-    spots: s.spots.map((spot) => [...spot] as [number, number, number, number]),
+    voteLeft: s.voteEndsAt > now ? Math.max(0, s.voteEndsAt - now) : 0,
+    phaseLeft: s.phaseEndsAt > now ? Math.max(0, s.phaseEndsAt - now) : 0,
+    spots: s.spots,
     layouts: s.layouts,
-    who: [...s.who],
+    who,
     ...(Object.keys(sink).length > 0 ? { sink } : {}),
   };
 }
 
-export function createInitialRoomState(room: GillaRoom, now = Date.now()): GillaWelcomeState {
-  return {
-    doors: { ...room.doors },
-    monster: serializeMonsterMode(room, now),
-    splash: serializeSplashMode(room, now),
-  };
-}
-
-const SPLASH_POOL_RECTS = [
-  { x: -42, zStart: 9.5, width: 84, length: 112, startX: 0 },
-  { x: -25, zStart: 153.5, width: 84, length: 112, startX: 17 },
-  { x: -41, zStart: 297.5, width: 84, length: 112, startX: 1 },
-];
-
-export function raceSecondsForRound(round: number): number {
-  return Math.max(40, 90 - 10 * Math.max(round - 1, 0));
-}
-
-export function generateSplashSpots(
-  mapIdx: number,
-  levelIndex: number,
-  seed: number
-): Array<[number, number, number, number]> {
-  const pool = SPLASH_POOL_RECTS[levelIndex % SPLASH_POOL_RECTS.length];
-  let rng = (seed >>> 0) || 1;
-  const nextRand = () => {
-    rng = (rng * 1664525 + 1013904223) >>> 0;
-    return rng / 4294967296;
-  };
-
-  // kindModels indices from map.json:
-  // 0..5: S20..S80, 6..9: R35..R58, 10..13: B6..B12, 14..20: K30..K80 (non-sinking), 21..27: L/KL
-  const narrowKinds = [0, 1, 10, 11, 6, 8];
-  const bigKinds = [3, 4, 5, 12, 13, 7, 9];
-  const mixedKinds = [1, 2, 3, 6, 7, 10, 11, 12];
-  const checkpointKinds = [14, 15, 16, 17];
-  const poolKinds = mapIdx === 1 ? narrowKinds : mapIdx === 2 ? bigKinds : mixedKinds;
-
-  const spots: Array<[number, number, number, number]> = [];
-  const lanes = [-1, 0, 1];
-  const zMin = pool.zStart + 5;
-  const zMax = pool.zStart + pool.length - 5;
-  const stepZ = mapIdx === 1 ? 6.8 : 7.5;
-  let row = 0;
-
-  for (let z = zMin; z <= zMax; z += stepZ) {
-    const isCheckpointRow = row > 0 && row % 5 === 0;
-    for (const lane of lanes) {
-      if (row > 0 && lane !== 0 && nextRand() < 0.3) continue;
-      const laneOffset = lane * (mapIdx === 1 ? 9 : 11);
-      const jitterX = (nextRand() - 0.5) * 4.5;
-      const x = Math.max(
-        pool.x + 8,
-        Math.min(pool.x + pool.width - 8, pool.startX + laneOffset + jitterX)
-      );
-      const kindList = isCheckpointRow ? checkpointKinds : poolKinds;
-      const kind = kindList[Math.floor(nextRand() * kindList.length)];
-      const yaw = Math.round((nextRand() - 0.5) * 40);
-      spots.push([kind, Math.round(x * 100) / 100, Math.round(z * 100) / 100, yaw]);
-    }
-    row++;
+export function createInitialRoomState(roomOrDoors: GillaRoom | Record<number, boolean>, now = Date.now()): GillaWelcomeState {
+  if ('code' in roomOrDoors && 'players' in roomOrDoors) {
+    return {
+      doors: { ...roomOrDoors.doors },
+      monster: serializeMonsterMode(roomOrDoors, now),
+      splash: serializeSplashMode(roomOrDoors, now),
+    };
   }
-  return spots;
+  return {
+    doors: { ...roomOrDoors },
+    monster: {
+      m: 'monster',
+      phase: 0,
+      map: -1,
+      round: 0,
+      votes: new Array(MONSTER_MAP_COUNT).fill(0),
+      votesBy: {},
+      enough: false,
+      monster: 0,
+      players: {},
+      winner: 0,
+      turns: [],
+      voteLeft: 0,
+      huntLeft: 0,
+      overLeft: 0,
+      who: [],
+    },
+    splash: {
+      m: 'splash',
+      phase: 0,
+      map: -1,
+      round: 0,
+      starts: 0,
+      votes: new Array(SPLASH_MAP_COUNT).fill(0),
+      votesBy: {},
+      states: {},
+      voteLeft: 0,
+      phaseLeft: 0,
+      spots: [],
+      layouts: 0,
+      who: [],
+    },
+  };
+}
+
+function pickWinningMap(votes: number[], votesBy: Record<string, number>, mapCount: number): number {
+  let maxVotes = -1;
+  let best: number[] = [];
+  for (let i = 0; i < mapCount; i++) {
+    const count = votes[i] || 0;
+    if (count > maxVotes) {
+      maxVotes = count;
+      best = [i];
+    } else if (count === maxVotes) {
+      best.push(i);
+    }
+  }
+  if (best.length === 0) return 0;
+  if (best.length === 1) return best[0];
+  // Tie-break deterministically using first matching vote or random among tied
+  const votedOrder = Object.values(votesBy);
+  const tiedFirst = votedOrder.find((m) => best.includes(m));
+  return tiedFirst !== undefined ? tiedFirst : best[0];
 }
 
 /**
- * Server-authoritative room & player manager for Gilla multiplayer.
- * Supports:
- * - Auto-joining the busiest available public room (PUB1, PUB2, ...) when code is empty
- * - Joining any specific public room by code (PUB1, PUB2, ...)
- * - Creating/joining private rooms using any custom room code (hidden from public room list)
+ * Server-authoritative room, player & game-mode manager for Gilla multiplayer.
+ * - Players stay in their chosen lobby (PUB1, PUB2, or private room code) so friends always stay together.
+ * - Be The Monster & Don't Splash strictly isolate participation (`who` & `enough`) by each player's active `area`
+ *   so players standing in the Main Room (`base`) are never counted toward another mode's 2-player gate.
+ * - Mod Menu Wars (`mmw`) pairs players across rooms into MMWLOBBY -> MMW1.
  */
 export class GillaRoomManager {
   private nextPlayerId = 1;
@@ -343,14 +418,17 @@ export class GillaRoomManager {
   private playerToRoom = new Map<number, string>();
   private deviceAccounts = new Map<string, { accountId: number; data: Record<string, unknown> }>();
   private nextAccountId = 1001;
-  private mmwPhase: 0 | 1 | 2 = 0;
-  private mmwRound = 0;
-  private mmwRoom = '';
-  private mmwQueue: number[] = [];
-  private mmwPlayers: number[] = [];
-  private mmwStartsAt = 0;
-  private mmwEndsAt = 0;
-  private mmwOverEndsAt = 0;
+
+  private mmw = {
+    phase: 0 as 0 | 1 | 2,
+    queue: new Set<number>(),
+    players: new Set<number>(),
+    returnRoom: new Map<number, string>(),
+    round: 0,
+    startsAt: 0,
+    endsAt: 0,
+    overEndsAt: 0,
+  };
 
   allocatePlayerId(): number {
     return this.nextPlayerId++;
@@ -388,30 +466,31 @@ export class GillaRoomManager {
     return /^PUB\d{1,3}$/.test(code);
   }
 
-  private isAutoModeRoutedRoom(code: string): boolean {
-    return /^(PUB|MONSTER|SPLASH)\d{1,3}$/.test(code);
-  }
-
-  pickOrCreatePoolRoomCode(prefix: 'PUB' | 'MONSTER' | 'SPLASH'): string {
-    const pattern = new RegExp(`^${prefix}\\d{1,3}$`);
-    const existing = [...this.rooms.values()]
-      .filter((r) => pattern.test(r.code) && r.players.size < MAX_PLAYERS_PER_ROOM)
+  private pickOrCreatePublicRoom(): GillaRoom {
+    const publicRooms = [...this.rooms.values()]
+      .filter((r) => r.isPublic && r.players.size < MAX_PLAYERS_PER_ROOM)
       .sort((a, b) => b.players.size - a.players.size || a.code.localeCompare(b.code));
 
-    if (existing.length > 0) {
-      return existing[0].code;
+    if (publicRooms.length > 0) {
+      return publicRooms[0];
     }
 
     let num = 1;
-    while (this.rooms.has(`${prefix}${num}`)) {
+    while (this.rooms.has(`${PUBLIC_ROOM_PREFIX}${num}`)) {
       num++;
     }
-    return `${prefix}${num}`;
-  }
-
-  private pickOrCreatePublicRoom(): GillaRoom {
-    const code = this.pickOrCreatePoolRoomCode(PUBLIC_ROOM_PREFIX);
-    return this.getOrCreateNamedRoom(code);
+    const code = `${PUBLIC_ROOM_PREFIX}${num}`;
+    const room: GillaRoom = {
+      code,
+      isPublic: true,
+      players: new Map(),
+      doors: {},
+      createdAt: Date.now(),
+      monster: createEmptyMonsterMode(),
+      splash: createEmptySplashMode(),
+    };
+    this.rooms.set(code, room);
+    return room;
   }
 
   private getOrCreateNamedRoom(code: string): GillaRoom {
@@ -425,8 +504,8 @@ export class GillaRoomManager {
       players: new Map(),
       doors: {},
       createdAt: Date.now(),
-      monster: createMonsterModeState(),
-      splash: createSplashModeState(),
+      monster: createEmptyMonsterMode(),
+      splash: createEmptySplashMode(),
     };
     this.rooms.set(code, room);
     return room;
@@ -434,604 +513,6 @@ export class GillaRoomManager {
 
   getAllRooms(): GillaRoom[] {
     return [...this.rooms.values()];
-  }
-
-  private recomputeVotes<N extends number>(
-    votesBy: Record<string, number>,
-    validPlayerIds: Set<number>,
-    mapCount: N
-  ): number[] {
-    const counts = new Array(mapCount).fill(0);
-    for (const [idStr, mapIdx] of Object.entries(votesBy)) {
-      const id = Number(idStr);
-      if (!validPlayerIds.has(id) || !Number.isInteger(mapIdx) || mapIdx < 0 || mapIdx >= mapCount) {
-        delete votesBy[idStr];
-        continue;
-      }
-      counts[mapIdx]++;
-    }
-    return counts;
-  }
-
-  private pickWinningMap(votes: number[]): number {
-    let bestCount = -1;
-    let bestIndices: number[] = [];
-    for (let i = 0; i < votes.length; i++) {
-      if (votes[i] > bestCount) {
-        bestCount = votes[i];
-        bestIndices = [i];
-      } else if (votes[i] === bestCount) {
-        bestIndices.push(i);
-      }
-    }
-    if (bestCount <= 0 || bestIndices.length === 0) return 0;
-    return bestIndices[Math.floor(Math.random() * bestIndices.length)];
-  }
-
-  private pickMonsterId(room: GillaRoom, participants: number[]): number {
-    if (participants.length === 0) return 0;
-    const m = room.monster;
-    let pool = participants.filter((id) => !m.turns.includes(id) && id !== m.monster);
-    if (pool.length === 0) {
-      m.turns = [];
-      pool = participants.filter((id) => id !== m.monster);
-    }
-    if (pool.length === 0) {
-      pool = [...participants];
-    }
-    const chosen = pool[Math.floor(Math.random() * pool.length)];
-    m.turns.push(chosen);
-    return chosen;
-  }
-
-  /**
-   * Recomputes mode states for the room.
-   * Players in the Main Room ('base' or '') NEVER count toward Be The Monster or Don't Splash,
-   * ensuring 2 players must actually enter the mode together before it unlocks or starts.
-   */
-  recomputeRoomModes(room: GillaRoom, now = Date.now()): { monsterChanged: boolean; splashChanged: boolean } {
-    const monsterIds = [...room.players.values()]
-      .filter((p) => p.area === 'monster')
-      .map((p) => p.id)
-      .sort((a, b) => a - b);
-
-    const splashIds = [...room.players.values()]
-      .filter((p) => p.area === 'splash')
-      .map((p) => p.id)
-      .sort((a, b) => a - b);
-
-    const monsterSet = new Set(monsterIds);
-    const splashSet = new Set(splashIds);
-    let monsterChanged = false;
-    let splashChanged = false;
-
-    const m = room.monster;
-    const prevMonsterWho = m.who.join(',');
-    const prevMonsterEnough = m.enough;
-    m.who = monsterIds;
-    m.enough = monsterIds.length >= 2;
-
-    if (m.phase === 0) {
-      const prevVotes = m.votes.join(',');
-      m.votes = this.recomputeVotes(m.votesBy, monsterSet, MONSTER_MAP_COUNT) as [number, number, number, number];
-      if (!m.enough) {
-        if (m.voteEndsAt !== 0) {
-          m.voteEndsAt = 0;
-          monsterChanged = true;
-        }
-      } else if (Object.keys(m.votesBy).length > 0 && m.voteEndsAt === 0) {
-        m.voteEndsAt = now + VOTE_DURATION_MS;
-        if (monsterIds.every((id) => m.votesBy[String(id)] !== undefined)) {
-          m.voteEndsAt = Math.min(m.voteEndsAt, now + ALL_VOTED_CAP_MS);
-        }
-        monsterChanged = true;
-      } else if (m.voteEndsAt > 0 && monsterIds.every((id) => m.votesBy[String(id)] !== undefined)) {
-        const capped = Math.min(m.voteEndsAt, now + ALL_VOTED_CAP_MS);
-        if (capped !== m.voteEndsAt) {
-          m.voteEndsAt = capped;
-          monsterChanged = true;
-        }
-      }
-      if (m.votes.join(',') !== prevVotes) monsterChanged = true;
-    } else if (m.phase === 1) {
-      for (const idStr of Object.keys(m.players)) {
-        if (!room.players.has(Number(idStr))) {
-          delete m.players[idStr];
-          monsterChanged = true;
-        }
-      }
-      const aliveApes = Object.values(m.players).filter((v) => v === 1).length;
-      if (!room.players.has(m.monster)) {
-        m.phase = 2;
-        m.winner = 2;
-        m.huntEndsAt = 0;
-        m.overEndsAt = now + MODE_OVER_MS;
-        monsterChanged = true;
-      } else if (aliveApes === 0) {
-        m.phase = 2;
-        m.winner = 1;
-        m.huntEndsAt = 0;
-        m.overEndsAt = now + MODE_OVER_MS;
-        monsterChanged = true;
-      }
-    }
-
-    if (m.who.join(',') !== prevMonsterWho || m.enough !== prevMonsterEnough) {
-      monsterChanged = true;
-    }
-
-    const s = room.splash;
-    const prevSplashWho = s.who.join(',');
-    s.who = splashIds;
-    if (s.phase === 0) {
-      const prevVotes = s.votes.join(',');
-      s.votes = this.recomputeVotes(s.votesBy, splashSet, SPLASH_MAP_COUNT) as [number, number, number];
-      if (splashIds.length === 0) {
-        if (s.voteEndsAt !== 0) {
-          s.voteEndsAt = 0;
-          splashChanged = true;
-        }
-      } else if (Object.keys(s.votesBy).length > 0 && s.voteEndsAt === 0) {
-        s.voteEndsAt = now + VOTE_DURATION_MS;
-        if (splashIds.every((id) => s.votesBy[String(id)] !== undefined)) {
-          s.voteEndsAt = Math.min(s.voteEndsAt, now + ALL_VOTED_CAP_MS);
-        }
-        splashChanged = true;
-      } else if (s.voteEndsAt > 0 && splashIds.every((id) => s.votesBy[String(id)] !== undefined)) {
-        const capped = Math.min(s.voteEndsAt, now + ALL_VOTED_CAP_MS);
-        if (capped !== s.voteEndsAt) {
-          s.voteEndsAt = capped;
-          splashChanged = true;
-        }
-      }
-      if (s.votes.join(',') !== prevVotes) splashChanged = true;
-    } else if (s.phase === 1 || s.phase === 2) {
-      for (const idStr of Object.keys(s.states)) {
-        if (!room.players.has(Number(idStr))) {
-          delete s.states[idStr];
-          splashChanged = true;
-        }
-      }
-      const racingCount = Object.values(s.states).filter((v) => v === 1).length;
-      if (s.phase === 2 && racingCount === 0 && Object.keys(s.states).length > 0) {
-        s.phase = 3;
-        s.phaseEndsAt = now + SPLASH_ROUND_OVER_MS;
-        splashChanged = true;
-      }
-    }
-
-    if (s.who.join(',') !== prevSplashWho) {
-      splashChanged = true;
-    }
-
-    return { monsterChanged, splashChanged };
-  }
-
-  setPlayerArea(
-    playerId: number,
-    areaRaw: unknown,
-    now = Date.now()
-  ): {
-    room: GillaRoom;
-    monsterChanged: boolean;
-    splashChanged: boolean;
-  } | null {
-    const room = this.getPlayerRoom(playerId);
-    const player = room?.players.get(playerId);
-    if (!room || !player) return null;
-    const nextArea = sanitizeArea(areaRaw);
-    player.area = nextArea;
-
-    const changes = this.recomputeRoomModes(room, now);
-    return { room, ...changes };
-  }
-
-  castVote(
-    playerId: number,
-    modeRaw: unknown,
-    mapRaw: unknown,
-    now = Date.now()
-  ): { room: GillaRoom; mode: 'monster' | 'splash'; changed: boolean } | null {
-    const room = this.getPlayerRoom(playerId);
-    if (!room) return null;
-    const mapIdx = Number(mapRaw);
-    if (!Number.isInteger(mapIdx) || mapIdx < 0) return null;
-
-    this.recomputeRoomModes(room, now);
-
-    if (modeRaw === 'monster') {
-      const m = room.monster;
-      if (m.phase !== 0 || mapIdx >= MONSTER_MAP_COUNT || !m.who.includes(playerId)) return null;
-      const validIds = new Set(m.who);
-      m.votesBy[String(playerId)] = mapIdx;
-      m.votes = this.recomputeVotes(m.votesBy, validIds, MONSTER_MAP_COUNT) as [number, number, number, number];
-      m.enough = m.who.length >= 2;
-
-      if (m.enough) {
-        if (m.voteEndsAt === 0) m.voteEndsAt = now + VOTE_DURATION_MS;
-        if (m.who.every((id) => m.votesBy[String(id)] !== undefined)) {
-          m.voteEndsAt = Math.min(m.voteEndsAt, now + ALL_VOTED_CAP_MS);
-        }
-      } else {
-        m.voteEndsAt = 0;
-      }
-      return { room, mode: 'monster', changed: true };
-    }
-
-    if (modeRaw === 'splash') {
-      const s = room.splash;
-      if (s.phase !== 0 || mapIdx >= SPLASH_MAP_COUNT || !s.who.includes(playerId)) return null;
-      const validIds = new Set(s.who);
-      s.votesBy[String(playerId)] = mapIdx;
-      s.votes = this.recomputeVotes(s.votesBy, validIds, SPLASH_MAP_COUNT) as [number, number, number];
-
-      if (s.voteEndsAt === 0) s.voteEndsAt = now + VOTE_DURATION_MS;
-      if (s.who.length > 0 && s.who.every((id) => s.votesBy[String(id)] !== undefined)) {
-        s.voteEndsAt = Math.min(s.voteEndsAt, now + ALL_VOTED_CAP_MS);
-      }
-      return { room, mode: 'splash', changed: true };
-    }
-
-    return null;
-  }
-
-  markMonsterPlayerDead(
-    playerId: number,
-    now = Date.now()
-  ): { room: GillaRoom; changed: boolean } | null {
-    const room = this.getPlayerRoom(playerId);
-    if (!room) return null;
-    const m = room.monster;
-    if (m.phase !== 1 || m.players[String(playerId)] !== 1) return null;
-
-    m.players[String(playerId)] = 2;
-    const aliveApes = Object.values(m.players).filter((v) => v === 1).length;
-    if (aliveApes === 0) {
-      m.phase = 2;
-      m.winner = 1;
-      m.huntEndsAt = 0;
-      m.overEndsAt = now + MODE_OVER_MS;
-    }
-    return { room, changed: true };
-  }
-
-  takeMonsterKnife(
-    playerId: number,
-    knifeIndexRaw: unknown
-  ): { room: GillaRoom; knifeIndex: number; ownerId: number } | null {
-    const room = this.getPlayerRoom(playerId);
-    if (!room) return null;
-    const m = room.monster;
-    const k = Number(knifeIndexRaw);
-    if (m.phase !== 1 || m.players[String(playerId)] !== 1) return null;
-    if (!Number.isInteger(k) || k < 0 || k >= 6) return null;
-    if (m.knivesTaken[k]) return null;
-    for (const holder of Object.values(m.knivesTaken)) {
-      if (holder === playerId) return null;
-    }
-    m.knivesTaken[k] = playerId;
-    return { room, knifeIndex: k, ownerId: playerId };
-  }
-
-  stabMonster(
-    playerId: number,
-    targetIdRaw: unknown,
-    now = Date.now()
-  ): { room: GillaRoom; stabs: number; monsterDown: boolean; monsterId: number } | null {
-    const room = this.getPlayerRoom(playerId);
-    if (!room) return null;
-    const m = room.monster;
-    const targetId = Number(targetIdRaw);
-    if (m.phase !== 1 || m.players[String(playerId)] !== 1 || targetId !== m.monster) return null;
-    const hasKnife = Object.values(m.knivesTaken).some((holder) => holder === playerId);
-    if (!hasKnife) return null;
-    if (now - m.lastStabAt < 350) return null;
-
-    m.lastStabAt = now;
-    m.monsterStabs += 1;
-    const monsterDown = m.monsterStabs >= 5;
-    if (monsterDown) {
-      m.phase = 2;
-      m.winner = 2;
-      m.huntEndsAt = 0;
-      m.overEndsAt = now + MODE_OVER_MS;
-    }
-    return { room, stabs: m.monsterStabs, monsterDown, monsterId: m.monster };
-  }
-
-  markSplashThrough(playerId: number, now = Date.now()): { room: GillaRoom; changed: boolean } | null {
-    const room = this.getPlayerRoom(playerId);
-    if (!room) return null;
-    const s = room.splash;
-    if (s.phase !== 2 || s.states[String(playerId)] !== 1) return null;
-
-    s.states[String(playerId)] = 2;
-    const racingLeft = Object.values(s.states).filter((v) => v === 1).length;
-    if (racingLeft === 0) {
-      s.phase = 3;
-      s.phaseEndsAt = now + SPLASH_ROUND_OVER_MS;
-    }
-    return { room, changed: true };
-  }
-
-  markSplashDied(playerId: number, now = Date.now()): { room: GillaRoom; changed: boolean } | null {
-    const room = this.getPlayerRoom(playerId);
-    if (!room) return null;
-    const s = room.splash;
-    if (s.phase !== 2 || s.states[String(playerId)] !== 1) return null;
-
-    s.states[String(playerId)] = 4;
-    const racingLeft = Object.values(s.states).filter((v) => v === 1).length;
-    if (racingLeft === 0) {
-      s.phase = 3;
-      s.phaseEndsAt = now + SPLASH_ROUND_OVER_MS;
-    }
-    return { room, changed: true };
-  }
-
-  markSplashPlatformStood(
-    playerId: number,
-    platIndexRaw: unknown,
-    now = Date.now()
-  ): { room: GillaRoom; platIndex: number } | null {
-    const room = this.getPlayerRoom(playerId);
-    if (!room) return null;
-    const s = room.splash;
-    const i = Number(platIndexRaw);
-    if (s.phase !== 2 || s.round <= 1 || !Number.isInteger(i) || i < 0 || i >= 500) return null;
-    if (s.sinkAt[i] !== undefined) return null;
-    s.sinkAt[i] = now;
-    return { room, platIndex: i };
-  }
-
-  tickRoomModes(
-    room: GillaRoom,
-    now = Date.now()
-  ): {
-    monsterUpdated: boolean;
-    splashUpdated: boolean;
-    knivesStarted: { round: number; map: number; seed: number; taken: Record<number, number> } | null;
-  } {
-    let monsterUpdated = false;
-    let splashUpdated = false;
-    let knivesStarted: { round: number; map: number; seed: number; taken: Record<number, number> } | null = null;
-
-    const m = room.monster;
-    if (m.phase === 0) {
-      if (m.enough && m.voteEndsAt > 0 && now >= m.voteEndsAt) {
-        const participants = [...m.who];
-        if (participants.length >= 2) {
-          m.phase = 1;
-          m.round += 1;
-          m.map = this.pickWinningMap(m.votes);
-          m.monster = this.pickMonsterId(room, participants);
-          m.players = {};
-          for (const id of participants) {
-            m.players[String(id)] = id === m.monster ? 3 : 1;
-          }
-          m.winner = 0;
-          m.voteEndsAt = 0;
-          m.huntEndsAt = now + MONSTER_HUNT_MS;
-          m.overEndsAt = 0;
-          m.knifeSeed = ((now ^ (m.round * 2654435761)) >>> 0) || 1;
-          m.knivesTaken = {};
-          m.monsterStabs = 0;
-          m.lastStabAt = 0;
-          knivesStarted = { round: m.round, map: m.map, seed: m.knifeSeed, taken: {} };
-          monsterUpdated = true;
-        } else {
-          m.voteEndsAt = 0;
-          monsterUpdated = true;
-        }
-      }
-    } else if (m.phase === 1) {
-      if (m.huntEndsAt > 0 && now >= m.huntEndsAt) {
-        m.phase = 2;
-        m.winner = 2;
-        m.huntEndsAt = 0;
-        m.overEndsAt = now + MODE_OVER_MS;
-        monsterUpdated = true;
-      }
-    } else if (m.phase === 2) {
-      if (m.overEndsAt > 0 && now >= m.overEndsAt) {
-        m.phase = 0;
-        m.map = -1;
-        m.votes = [0, 0, 0, 0];
-        m.votesBy = {};
-        m.players = {};
-        m.winner = 0;
-        m.voteEndsAt = 0;
-        m.huntEndsAt = 0;
-        m.overEndsAt = 0;
-        m.knivesTaken = {};
-        m.monsterStabs = 0;
-        this.recomputeRoomModes(room, now);
-        monsterUpdated = true;
-      }
-    }
-
-    const s = room.splash;
-    if (s.phase === 0) {
-      if (s.voteEndsAt > 0 && now >= s.voteEndsAt && s.who.length > 0) {
-        const participants = [...s.who];
-        s.phase = 1;
-        s.map = this.pickWinningMap(s.votes);
-        s.round = 1;
-        s.starts += 1;
-        s.layouts += 1;
-        s.voteEndsAt = 0;
-        s.phaseEndsAt = now + SPLASH_READY_MS;
-        s.sinkAt = {};
-        s.states = {};
-        for (const id of participants) {
-          s.states[String(id)] = 1;
-        }
-        s.spots = generateSplashSpots(s.map, 0, (now ^ (s.layouts * 1337)) >>> 0);
-        splashUpdated = true;
-      }
-    } else if (s.phase === 1) {
-      if (s.phaseEndsAt > 0 && now >= s.phaseEndsAt) {
-        s.phase = 2;
-        s.phaseEndsAt = now + raceSecondsForRound(s.round) * 1000;
-        splashUpdated = true;
-      }
-    } else if (s.phase === 2) {
-      if (s.phaseEndsAt > 0 && now >= s.phaseEndsAt) {
-        for (const [idStr, st] of Object.entries(s.states)) {
-          if (st === 1) s.states[idStr] = 3;
-        }
-        s.phase = 3;
-        s.phaseEndsAt = now + SPLASH_ROUND_OVER_MS;
-        splashUpdated = true;
-      }
-    } else if (s.phase === 3) {
-      if (s.phaseEndsAt > 0 && now >= s.phaseEndsAt) {
-        const entries = Object.entries(s.states);
-        const throughIds = entries.filter(([, st]) => st === 2).map(([id]) => id);
-        const starterCount = entries.filter(([, st]) => st === 1 || st === 2 || st === 3 || st === 4).length;
-        const gameOver = s.round >= 7 || throughIds.length === 0 || (starterCount >= 2 && throughIds.length === 1);
-        if (gameOver) {
-          s.phase = 4;
-          s.phaseEndsAt = now + MODE_OVER_MS;
-        } else {
-          s.phase = 1;
-          s.round += 1;
-          s.starts += 1;
-          s.layouts += 1;
-          s.sinkAt = {};
-          for (const [idStr, st] of entries) {
-            if (st === 2) s.states[idStr] = 1;
-            else if (st === 1) s.states[idStr] = 3;
-          }
-          s.spots = generateSplashSpots(s.map, (s.round - 1) % 3, (now ^ (s.layouts * 1337)) >>> 0);
-          s.phaseEndsAt = now + SPLASH_READY_MS;
-        }
-        splashUpdated = true;
-      }
-    } else if (s.phase === 4) {
-      if (s.phaseEndsAt > 0 && now >= s.phaseEndsAt) {
-        s.phase = 0;
-        s.map = -1;
-        s.round = 0;
-        s.votes = [0, 0, 0];
-        s.votesBy = {};
-        s.states = {};
-        s.voteEndsAt = 0;
-        s.phaseEndsAt = 0;
-        s.spots = [];
-        s.sinkAt = {};
-        this.recomputeRoomModes(room, now);
-        splashUpdated = true;
-      }
-    }
-
-    return { monsterUpdated, splashUpdated, knivesStarted };
-  }
-
-  // ---- Mod Menu Wars (global queue across ALL rooms)
-  joinMmwQueue(playerId: number, now = Date.now()): { moveToRoom: string } {
-    if (!this.mmwQueue.includes(playerId)) {
-      this.mmwQueue.push(playerId);
-    }
-    if (this.mmwPhase === 0 && this.mmwQueue.length >= 2 && this.mmwStartsAt === 0) {
-      this.mmwStartsAt = now + MMW_COUNTDOWN_MS;
-    }
-    return { moveToRoom: 'MMWLOBBY' };
-  }
-
-  leaveMmwQueue(playerId: number, now = Date.now()): { moveToPublic: boolean } {
-    const wasInQueue = this.mmwQueue.includes(playerId);
-    const wasInMatch = this.mmwPlayers.includes(playerId);
-    this.mmwQueue = this.mmwQueue.filter((id) => id !== playerId);
-    this.mmwPlayers = this.mmwPlayers.filter((id) => id !== playerId);
-
-    if (this.mmwPhase === 0 && this.mmwQueue.length < 2) {
-      this.mmwStartsAt = 0;
-    }
-    if (this.mmwPhase === 1 && this.mmwPlayers.length < 2) {
-      this.mmwPhase = 2;
-      this.mmwEndsAt = 0;
-      this.mmwOverEndsAt = now + 1000;
-    }
-
-    const room = this.getPlayerRoom(playerId);
-    const inMmwRoom = room?.code === 'MMWLOBBY' || (this.mmwRoom !== '' && room?.code === this.mmwRoom);
-    return { moveToPublic: wasInQueue || wasInMatch || Boolean(inMmwRoom) };
-  }
-
-  tickMmw(now = Date.now()): {
-    changed: boolean;
-    launchPlayerIds: number[];
-    launchRoom: string;
-    returnToPublicIds: number[];
-  } {
-    let changed = false;
-    let launchPlayerIds: number[] = [];
-    let launchRoom = '';
-    let returnToPublicIds: number[] = [];
-
-    if (this.mmwPhase === 0) {
-      if (this.mmwQueue.length >= 2 && this.mmwStartsAt === 0) {
-        this.mmwStartsAt = now + MMW_COUNTDOWN_MS;
-        changed = true;
-      } else if (this.mmwQueue.length >= 2 && this.mmwStartsAt > 0 && now >= this.mmwStartsAt) {
-        this.mmwRound += 1;
-        this.mmwPhase = 1;
-        this.mmwRoom = `MMW${this.mmwRound}`;
-        this.mmwPlayers = [...this.mmwQueue];
-        this.mmwQueue = [];
-        this.mmwStartsAt = 0;
-        this.mmwEndsAt = now + MMW_ROUND_MS;
-        launchPlayerIds = [...this.mmwPlayers];
-        launchRoom = this.mmwRoom;
-        changed = true;
-      }
-    } else if (this.mmwPhase === 1) {
-      if ((this.mmwEndsAt > 0 && now >= this.mmwEndsAt) || this.mmwPlayers.length === 0) {
-        this.mmwPhase = 2;
-        this.mmwEndsAt = 0;
-        this.mmwOverEndsAt = now + 1000;
-        returnToPublicIds = [...this.mmwPlayers];
-        this.mmwPlayers = [];
-        changed = true;
-      }
-    } else if (this.mmwPhase === 2) {
-      if (now >= this.mmwOverEndsAt) {
-        this.mmwPhase = 0;
-        this.mmwRoom = '';
-        this.mmwOverEndsAt = 0;
-        if (this.mmwQueue.length >= 2) {
-          this.mmwStartsAt = now + MMW_COUNTDOWN_MS;
-        }
-        changed = true;
-      }
-    }
-
-    return { changed, launchPlayerIds, launchRoom, returnToPublicIds };
-  }
-
-  getMmwRecipientIds(): number[] {
-    const ids = new Set<number>([...this.mmwQueue, ...this.mmwPlayers]);
-    for (const room of this.rooms.values()) {
-      if (room.code === 'MMWLOBBY' || (this.mmwRoom && room.code === this.mmwRoom)) {
-        for (const id of room.players.keys()) ids.add(id);
-      }
-    }
-    return [...ids];
-  }
-
-  serializeMmwForPlayer(playerId: number, now = Date.now()): GillaMmwWireState {
-    return {
-      t: 'mmw',
-      phase: this.mmwPhase,
-      queue: [...this.mmwQueue],
-      players: [...this.mmwPlayers],
-      room: this.mmwRoom,
-      round: this.mmwRound,
-      you: this.mmwPlayers.includes(playerId),
-      startsLeft: this.mmwStartsAt > now ? this.mmwStartsAt - now : 0,
-      endsLeft: this.mmwEndsAt > now ? this.mmwEndsAt - now : 0,
-    };
   }
 
   joinRoom(
@@ -1056,7 +537,6 @@ export class GillaRoomManager {
 
     let targetRoom: GillaRoom;
     if (!requestedCode) {
-      // Empty room code -> automatically join the busiest available public server
       if (currentRoomCode) {
         const cur = this.rooms.get(currentRoomCode);
         if (cur && cur.isPublic) {
@@ -1071,22 +551,20 @@ export class GillaRoomManager {
       targetRoom = this.getOrCreateNamedRoom(requestedCode);
     }
 
-    // Check capacity unless player is already in this exact room
     if (!targetRoom.players.has(playerId) && targetRoom.players.size >= MAX_PLAYERS_PER_ROOM) {
       return { ok: false, error: 'ROOM IS FULL' };
     }
 
-    let previousRoom: { code: string; remainingPeerIds: number[]; remainingRoom: GillaRoom } | null = null;
+    let previousRoom: { code: string; remainingPeerIds: number[] } | null = null;
     if (currentRoomCode && currentRoomCode !== targetRoom.code) {
       const oldRoom = this.rooms.get(currentRoomCode);
       if (oldRoom) {
         oldRoom.players.delete(playerId);
+        this.handlePlayerRemovedFromRoomModes(oldRoom, playerId, now);
         const remainingPeerIds = [...oldRoom.players.keys()];
-        previousRoom = { code: oldRoom.code, remainingPeerIds, remainingRoom: oldRoom };
+        previousRoom = { code: oldRoom.code, remainingPeerIds };
         if (oldRoom.players.size === 0) {
           this.rooms.delete(oldRoom.code);
-        } else {
-          this.recomputeRoomModes(oldRoom, now);
         }
       }
     }
@@ -1119,8 +597,8 @@ export class GillaRoomManager {
       inv: existingPlayer?.inv || false,
       giant: existingPlayer?.giant || false,
       muted: existingPlayer?.muted || false,
-      area: existingPlayer?.area || '',
-      lastState: existingPlayer?.lastState || null,
+      area: currentRoomCode === targetRoom.code && existingPlayer ? existingPlayer.area : '',
+      lastState: currentRoomCode === targetRoom.code && existingPlayer ? existingPlayer.lastState : null,
     };
 
     const peers = [...targetRoom.players.values()].filter((p) => p.id !== playerId);
@@ -1137,10 +615,11 @@ export class GillaRoomManager {
     };
   }
 
-  leaveRoom(
-    playerId: number,
-    now = Date.now()
-  ): { roomCode: string; remainingPeerIds: number[]; remainingRoom: GillaRoom | null } | null {
+  leaveRoom(playerId: number, now = Date.now()): { roomCode: string; remainingPeerIds: number[] } | null {
+    this.mmw.queue.delete(playerId);
+    this.mmw.players.delete(playerId);
+    this.mmw.returnRoom.delete(playerId);
+
     const roomCode = this.playerToRoom.get(playerId);
     if (!roomCode) return null;
     this.playerToRoom.delete(playerId);
@@ -1149,14 +628,13 @@ export class GillaRoomManager {
     if (!room) return null;
 
     room.players.delete(playerId);
+    this.handlePlayerRemovedFromRoomModes(room, playerId, now);
     const remainingPeerIds = [...room.players.keys()];
     if (room.players.size === 0) {
       this.rooms.delete(roomCode);
-      return { roomCode, remainingPeerIds, remainingRoom: null };
     }
 
-    this.recomputeRoomModes(room, now);
-    return { roomCode, remainingPeerIds, remainingRoom: room };
+    return { roomCode, remainingPeerIds };
   }
 
   getPlayerRoom(playerId: number): GillaRoom | null {
@@ -1168,6 +646,15 @@ export class GillaRoomManager {
   getPlayer(playerId: number): GillaPlayerProfile | null {
     const room = this.getPlayerRoom(playerId);
     return room?.players.get(playerId) || null;
+  }
+
+  setPlayerState(playerId: number, state: unknown): GillaRoom | null {
+    const room = this.getPlayerRoom(playerId);
+    if (!room) return null;
+    const player = room.players.get(playerId);
+    if (!player) return null;
+    player.lastState = state;
+    return room;
   }
 
   updatePlayerProfile(
@@ -1187,13 +674,6 @@ export class GillaRoomManager {
     return player;
   }
 
-  setPlayerState(playerId: number, state: Record<string, unknown>): void {
-    const player = this.getPlayer(playerId);
-    if (player) {
-      player.lastState = state;
-    }
-  }
-
   setDoorState(playerId: number, doorIndex: number, open: boolean): GillaRoom | null {
     const room = this.getPlayerRoom(playerId);
     if (!room || !Number.isInteger(doorIndex) || doorIndex < 0 || doorIndex > 500) return null;
@@ -1201,9 +681,551 @@ export class GillaRoomManager {
     return room;
   }
 
+  // ---------------------------------------------------------------------------
+  // Game Mode State Machines (Be The Monster + Don't Splash)
+  // ---------------------------------------------------------------------------
+
+  private handlePlayerRemovedFromRoomModes(room: GillaRoom, playerId: number, now: number): void {
+    const key = String(playerId);
+    const m = room.monster;
+    delete m.votesBy[key];
+    if (m.phase === 1) {
+      if (m.monster === playerId) {
+        m.players[key] = 2;
+        this.finishMonsterHunt(room, 2, now);
+      } else if (m.players[key] === 1) {
+        m.players[key] = 2;
+        this.checkMonsterHuntEnd(room, now);
+      }
+    }
+
+    const s = room.splash;
+    delete s.votesBy[key];
+    if (s.phase === 1 || s.phase === 2) {
+      if (s.states[key] === 1) {
+        s.states[key] = 4;
+        this.checkSplashRaceEnd(room, now);
+      }
+    }
+
+    this.recomputeRoomModes(room, now);
+  }
+
+  private recomputeRoomModes(room: GillaRoom, now: number): boolean {
+    let changed = false;
+
+    // 1. Monster voting tally + 2-player gate (strictly area === 'monster')
+    const monsterWho = new Set(getAreaPlayerIds(room, 'monster'));
+    const m = room.monster;
+    if (m.phase === 0) {
+      const nextVotes = new Array(MONSTER_MAP_COUNT).fill(0);
+      for (const [uid, mapIdx] of Object.entries(m.votesBy)) {
+        if (!monsterWho.has(Number(uid)) || mapIdx < 0 || mapIdx >= MONSTER_MAP_COUNT) {
+          delete m.votesBy[uid];
+          changed = true;
+        } else {
+          nextVotes[mapIdx]++;
+        }
+      }
+      if (JSON.stringify(nextVotes) !== JSON.stringify(m.votes)) {
+        m.votes = nextVotes;
+        changed = true;
+      }
+      const hasVotes = Object.keys(m.votesBy).length > 0;
+      const enough = monsterWho.size >= 2;
+      if (!enough || !hasVotes) {
+        if (m.voteEndsAt !== 0) {
+          m.voteEndsAt = 0;
+          changed = true;
+        }
+      } else {
+        if (m.voteEndsAt === 0) {
+          m.voteEndsAt = now + MODE_VOTE_MS;
+          changed = true;
+        }
+        const allVoted = [...monsterWho].every((id) => m.votesBy[String(id)] !== undefined);
+        if (allVoted && m.voteEndsAt > now + MODE_ALL_VOTED_CAP_MS) {
+          m.voteEndsAt = now + MODE_ALL_VOTED_CAP_MS;
+          changed = true;
+        }
+      }
+    }
+
+    // 2. Splash voting tally + 2-player gate (strictly area === 'splash')
+    const splashWho = new Set(getAreaPlayerIds(room, 'splash'));
+    const s = room.splash;
+    if (s.phase === 0) {
+      const nextVotes = new Array(SPLASH_MAP_COUNT).fill(0);
+      for (const [uid, mapIdx] of Object.entries(s.votesBy)) {
+        if (!splashWho.has(Number(uid)) || mapIdx < 0 || mapIdx >= SPLASH_MAP_COUNT) {
+          delete s.votesBy[uid];
+          changed = true;
+        } else {
+          nextVotes[mapIdx]++;
+        }
+      }
+      if (JSON.stringify(nextVotes) !== JSON.stringify(s.votes)) {
+        s.votes = nextVotes;
+        changed = true;
+      }
+      const hasVotes = Object.keys(s.votesBy).length > 0;
+      const enough = splashWho.size >= 2;
+      if (!enough || !hasVotes) {
+        if (s.voteEndsAt !== 0) {
+          s.voteEndsAt = 0;
+          changed = true;
+        }
+      } else {
+        if (s.voteEndsAt === 0) {
+          s.voteEndsAt = now + MODE_VOTE_MS;
+          changed = true;
+        }
+        const allVoted = [...splashWho].every((id) => s.votesBy[String(id)] !== undefined);
+        if (allVoted && s.voteEndsAt > now + MODE_ALL_VOTED_CAP_MS) {
+          s.voteEndsAt = now + MODE_ALL_VOTED_CAP_MS;
+          changed = true;
+        }
+      }
+    }
+
+    return changed;
+  }
+
+  setPlayerArea(playerId: number, rawArea: unknown, now = Date.now()): { room: GillaRoom; changed: boolean } | null {
+    const room = this.getPlayerRoom(playerId);
+    if (!room) return null;
+    const player = room.players.get(playerId);
+    if (!player) return null;
+    const nextArea = sanitizeArea(rawArea);
+    if (player.area === nextArea) return { room, changed: false };
+    player.area = nextArea;
+    this.recomputeRoomModes(room, now);
+    return { room, changed: true };
+  }
+
+  castVote(playerId: number, modeRaw: unknown, mapRaw: unknown, now = Date.now()): { room: GillaRoom; modeChanged: 'monster' | 'splash' | null } | null {
+    const room = this.getPlayerRoom(playerId);
+    if (!room) return null;
+    const player = room.players.get(playerId);
+    if (!player) return null;
+
+    const mapIdx = Number(mapRaw);
+    if (!Number.isInteger(mapIdx) || mapIdx < 0) return null;
+
+    if (modeRaw === 'monster' && mapIdx < MONSTER_MAP_COUNT) {
+      if (room.monster.phase !== 0) return null;
+      // Ensure player is tracked in monster area if voting from monster lobby
+      if (player.area !== 'monster') player.area = 'monster';
+      room.monster.votesBy[String(playerId)] = mapIdx;
+      this.recomputeRoomModes(room, now);
+      return { room, modeChanged: 'monster' };
+    }
+
+    if (modeRaw === 'splash' && mapIdx < SPLASH_MAP_COUNT) {
+      if (room.splash.phase !== 0) return null;
+      if (player.area !== 'splash') player.area = 'splash';
+      room.splash.votesBy[String(playerId)] = mapIdx;
+      this.recomputeRoomModes(room, now);
+      return { room, modeChanged: 'splash' };
+    }
+
+    return null;
+  }
+
+  private startMonsterHunt(room: GillaRoom, now: number): { t: 'knives'; round: number; map: number; seed: number; taken: Record<number, number> } | null {
+    const who = getAreaPlayerIds(room, 'monster');
+    if (who.length < 2) {
+      room.monster.voteEndsAt = 0;
+      room.monster.votesBy = {};
+      room.monster.votes = new Array(MONSTER_MAP_COUNT).fill(0);
+      return null;
+    }
+
+    const m = room.monster;
+    const winningMap = pickWinningMap(m.votes, m.votesBy, MONSTER_MAP_COUNT);
+    const candidates = who.filter((id) => id !== m.lastMonsterId);
+    const pool = candidates.length > 0 ? candidates : who;
+    const monsterId = pool[m.round % pool.length];
+
+    m.phase = 1;
+    m.map = winningMap;
+    m.round += 1;
+    m.monster = monsterId;
+    m.lastMonsterId = monsterId;
+    m.winner = 0;
+    m.players = {};
+    for (const id of who) {
+      m.players[String(id)] = id === monsterId ? 3 : 1;
+    }
+    m.turns = [...m.turns.slice(-7), monsterId];
+    m.voteEndsAt = 0;
+    m.huntEndsAt = now + MONSTER_HUNT_MS;
+    m.overEndsAt = 0;
+    m.knivesTaken = {};
+    m.stabs = 0;
+    m.knifeSeed = ((m.knifeSeed * 1664525 + 1013904223 + now) >>> 0) || 1337;
+
+    return {
+      t: 'knives',
+      round: m.round,
+      map: m.map,
+      seed: m.knifeSeed,
+      taken: {},
+    };
+  }
+
+  private finishMonsterHunt(room: GillaRoom, winner: 1 | 2, now: number): void {
+    const m = room.monster;
+    if (m.phase !== 1) return;
+    m.phase = 2;
+    m.winner = winner;
+    m.huntEndsAt = 0;
+    m.overEndsAt = now + MODE_OVER_MS;
+  }
+
+  private checkMonsterHuntEnd(room: GillaRoom, now: number): boolean {
+    const m = room.monster;
+    if (m.phase !== 1) return false;
+    const aliveApes = Object.values(m.players).filter((role) => role === 1).length;
+    if (aliveApes === 0) {
+      this.finishMonsterHunt(room, 1, now);
+      return true;
+    }
+    return false;
+  }
+
+  markMonsterPlayerDead(playerId: number, now = Date.now()): { room: GillaRoom; modeChanged: boolean } | null {
+    const room = this.getPlayerRoom(playerId);
+    if (!room) return null;
+    const m = room.monster;
+    if (m.phase !== 1) return { room, modeChanged: false };
+    const key = String(playerId);
+    if (m.players[key] === 1) {
+      m.players[key] = 2;
+      this.checkMonsterHuntEnd(room, now);
+      return { room, modeChanged: true };
+    }
+    if (m.monster === playerId) {
+      m.players[key] = 2;
+      this.finishMonsterHunt(room, 2, now);
+      return { room, modeChanged: true };
+    }
+    return { room, modeChanged: false };
+  }
+
+  takeMonsterKnife(playerId: number, knifeIndexRaw: unknown): { room: GillaRoom; k: number; by: number } | null {
+    const room = this.getPlayerRoom(playerId);
+    if (!room || room.monster.phase !== 1) return null;
+    const k = Number(knifeIndexRaw);
+    if (!Number.isInteger(k) || k < 0 || k > 64) return null;
+    if (room.monster.knivesTaken[k] !== undefined) return null;
+    room.monster.knivesTaken[k] = playerId;
+    return { room, k, by: playerId };
+  }
+
+  stabMonster(
+    byPlayerId: number,
+    targetIdRaw: unknown,
+    now = Date.now()
+  ): { room: GillaRoom; targetId: number; n: number; monsterDown: boolean } | null {
+    const room = this.getPlayerRoom(byPlayerId);
+    if (!room || room.monster.phase !== 1) return null;
+    const m = room.monster;
+    const targetId = Number(targetIdRaw) || m.monster;
+    if (!m.monster || targetId !== m.monster || byPlayerId === m.monster) return null;
+    m.stabs += 1;
+    const monsterDown = m.stabs >= 5;
+    if (monsterDown) {
+      m.players[String(m.monster)] = 2;
+      this.finishMonsterHunt(room, 2, now);
+    }
+    return { room, targetId: m.monster, n: m.stabs, monsterDown };
+  }
+
+  private startSplashRound(room: GillaRoom, round: number, mapIndex: number, now: number): void {
+    const s = room.splash;
+    const aliveIds = round === 1
+      ? getAreaPlayerIds(room, 'splash')
+      : Object.entries(s.states)
+          .filter(([, st]) => st === 1 || st === 2)
+          .map(([id]) => Number(id))
+          .filter((id) => room.players.has(id));
+
+    if (aliveIds.length === 0) {
+      this.resetSplashToVote(room, now);
+      return;
+    }
+
+    s.phase = 1;
+    s.map = mapIndex;
+    s.round = round;
+    s.starts += 1;
+    s.voteEndsAt = 0;
+    s.phaseEndsAt = now + SPLASH_READY_MS;
+    s.states = {};
+    for (const id of aliveIds) {
+      s.states[String(id)] = 1;
+    }
+    s.sinkAt = {};
+    s.layouts += 1;
+    s.spots = generateSplashSpots(round, mapIndex, room.createdAt + s.layouts * 97);
+  }
+
+  private resetSplashToVote(room: GillaRoom, now: number): void {
+    room.splash.phase = 0;
+    room.splash.map = -1;
+    room.splash.round = 0;
+    room.splash.votes = new Array(SPLASH_MAP_COUNT).fill(0);
+    room.splash.votesBy = {};
+    room.splash.states = {};
+    room.splash.voteEndsAt = 0;
+    room.splash.phaseEndsAt = 0;
+    room.splash.spots = [];
+    room.splash.sinkAt = {};
+    this.recomputeRoomModes(room, now);
+  }
+
+  private finishSplashRace(room: GillaRoom, now: number): void {
+    const s = room.splash;
+    for (const [id, st] of Object.entries(s.states)) {
+      if (st === 1) s.states[id] = 3; // timed out
+    }
+    const survivors = Object.values(s.states).filter((st) => st === 2).length;
+    if (survivors <= 1 || s.round >= SPLASH_MAX_ROUNDS) {
+      s.phase = 4; // game over
+      s.phaseEndsAt = now + MODE_OVER_MS;
+    } else {
+      s.phase = 3; // round results -> next round
+      s.phaseEndsAt = now + SPLASH_RESULTS_MS;
+    }
+  }
+
+  private checkSplashRaceEnd(room: GillaRoom, now: number): boolean {
+    const s = room.splash;
+    if (s.phase !== 2) return false;
+    const anyStillRacing = Object.values(s.states).some((st) => st === 1);
+    if (!anyStillRacing) {
+      this.finishSplashRace(room, now);
+      return true;
+    }
+    return false;
+  }
+
+  markSplashThrough(playerId: number, now = Date.now()): { room: GillaRoom; changed: boolean } | null {
+    const room = this.getPlayerRoom(playerId);
+    if (!room) return null;
+    const s = room.splash;
+    if (s.phase !== 2) return { room, changed: false };
+    const key = String(playerId);
+    if (s.states[key] === 1) {
+      s.states[key] = 2;
+      this.checkSplashRaceEnd(room, now);
+      return { room, changed: true };
+    }
+    return { room, changed: false };
+  }
+
+  markSplashDied(playerId: number, now = Date.now()): { room: GillaRoom; changed: boolean } | null {
+    const room = this.getPlayerRoom(playerId);
+    if (!room) return null;
+    const s = room.splash;
+    if (s.phase !== 1 && s.phase !== 2) return { room, changed: false };
+    const key = String(playerId);
+    if (s.states[key] === 1) {
+      s.states[key] = 4;
+      if (s.phase === 2) {
+        this.checkSplashRaceEnd(room, now);
+      }
+      return { room, changed: true };
+    }
+    return { room, changed: false };
+  }
+
+  markSplashPlatformStood(playerId: number, platformIdxRaw: unknown, now = Date.now()): { room: GillaRoom; index: number } | null {
+    const room = this.getPlayerRoom(playerId);
+    if (!room) return null;
+    const s = room.splash;
+    if (s.phase !== 2 || s.round <= 1) return null;
+    const idx = Number(platformIdxRaw);
+    if (!Number.isInteger(idx) || idx < 0 || idx > 500) return null;
+    if (s.sinkAt[idx] !== undefined && now - s.sinkAt[idx] < 12_000) return null;
+    s.sinkAt[idx] = now;
+    return { room, index: idx };
+  }
+
+  tickRoomModes(now = Date.now()): RoomTickEvents[] {
+    const events: RoomTickEvents[] = [];
+    for (const room of this.rooms.values()) {
+      let modeChanged = false;
+      let knivesPayload: RoomTickEvents['knivesPayload'];
+
+      // Monster mode transitions
+      const m = room.monster;
+      if (m.phase === 0 && m.voteEndsAt > 0 && now >= m.voteEndsAt) {
+        const knives = this.startMonsterHunt(room, now);
+        modeChanged = true;
+        if (knives) knivesPayload = knives;
+      } else if (m.phase === 1 && m.huntEndsAt > 0 && now >= m.huntEndsAt) {
+        this.finishMonsterHunt(room, 2, now);
+        modeChanged = true;
+      } else if (m.phase === 2 && m.overEndsAt > 0 && now >= m.overEndsAt) {
+        m.phase = 0;
+        m.map = -1;
+        m.votes = new Array(MONSTER_MAP_COUNT).fill(0);
+        m.votesBy = {};
+        m.monster = 0;
+        m.players = {};
+        m.winner = 0;
+        m.voteEndsAt = 0;
+        m.huntEndsAt = 0;
+        m.overEndsAt = 0;
+        m.knivesTaken = {};
+        m.stabs = 0;
+        this.recomputeRoomModes(room, now);
+        modeChanged = true;
+      }
+
+      // Splash mode transitions
+      const s = room.splash;
+      if (s.phase === 0 && s.voteEndsAt > 0 && now >= s.voteEndsAt) {
+        const who = getAreaPlayerIds(room, 'splash');
+        if (who.length >= 2) {
+          const winningMap = pickWinningMap(s.votes, s.votesBy, SPLASH_MAP_COUNT);
+          this.startSplashRound(room, 1, winningMap, now);
+        } else {
+          s.voteEndsAt = 0;
+          s.votes = new Array(SPLASH_MAP_COUNT).fill(0);
+          s.votesBy = {};
+        }
+        modeChanged = true;
+      } else if (s.phase === 1 && s.phaseEndsAt > 0 && now >= s.phaseEndsAt) {
+        s.phase = 2;
+        s.phaseEndsAt = now + raceSecondsForRound(s.round) * 1000;
+        modeChanged = true;
+      } else if (s.phase === 2 && s.phaseEndsAt > 0 && now >= s.phaseEndsAt) {
+        this.finishSplashRace(room, now);
+        modeChanged = true;
+      } else if (s.phase === 3 && s.phaseEndsAt > 0 && now >= s.phaseEndsAt) {
+        this.startSplashRound(room, s.round + 1, s.map < 0 ? 0 : s.map, now);
+        modeChanged = true;
+      } else if (s.phase === 4 && s.phaseEndsAt > 0 && now >= s.phaseEndsAt) {
+        this.resetSplashToVote(room, now);
+        modeChanged = true;
+      }
+
+      if (modeChanged || knivesPayload) {
+        events.push({ room, modeChanged, knivesPayload });
+      }
+    }
+    return events;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Mod Menu Wars (Global cross-room pod queue -> MMWLOBBY -> MMW1)
+  // ---------------------------------------------------------------------------
+
+  serializeMmwFor(playerId: number, now = Date.now()): GillaMmwWireState {
+    const queue = [...this.mmw.queue];
+    const players = [...this.mmw.players];
+    const inQueue = this.mmw.queue.has(playerId);
+    const inRound = this.mmw.players.has(playerId);
+    return {
+      t: 'mmw',
+      phase: this.mmw.phase,
+      queue,
+      players,
+      room: MMW_ARENA_ROOM,
+      round: this.mmw.round,
+      you: this.mmw.phase === 1 ? inRound : inQueue,
+      startsLeft: this.mmw.phase === 0 && this.mmw.startsAt > now ? this.mmw.startsAt - now : 0,
+      endsLeft: this.mmw.phase === 1 && this.mmw.endsAt > now ? this.mmw.endsAt - now : 0,
+    };
+  }
+
+  joinMmwQueue(playerId: number, now = Date.now()): { targetRoomCode: string | null; changed: boolean } {
+    if (this.mmw.phase === 1 && this.mmw.players.has(playerId)) {
+      return { targetRoomCode: MMW_ARENA_ROOM, changed: false };
+    }
+    const curRoom = this.getPlayerRoom(playerId);
+    if (curRoom && curRoom.code !== MMW_LOBBY_ROOM && curRoom.code !== MMW_ARENA_ROOM) {
+      this.mmw.returnRoom.set(playerId, curRoom.isPublic ? '' : curRoom.code);
+    }
+    this.mmw.queue.add(playerId);
+    if (this.mmw.phase === 0 && this.mmw.queue.size >= 2 && this.mmw.startsAt === 0) {
+      this.mmw.startsAt = now + MMW_COUNTDOWN_MS;
+    }
+    return {
+      targetRoomCode: curRoom?.code === MMW_LOBBY_ROOM ? null : MMW_LOBBY_ROOM,
+      changed: true,
+    };
+  }
+
+  leaveMmwQueue(playerId: number, now = Date.now()): { returnRoomCode: string | null; changed: boolean } {
+    const wasInQueue = this.mmw.queue.delete(playerId);
+    const wasInRound = this.mmw.players.delete(playerId);
+    const savedReturn = this.mmw.returnRoom.get(playerId) ?? '';
+    this.mmw.returnRoom.delete(playerId);
+
+    if (this.mmw.phase === 0 && this.mmw.queue.size < 2) {
+      this.mmw.startsAt = 0;
+    } else if (this.mmw.phase === 1 && this.mmw.players.size < 2) {
+      this.mmw.phase = 2;
+      this.mmw.endsAt = 0;
+      this.mmw.overEndsAt = now + MMW_OVER_MS;
+    }
+
+    const curRoom = this.getPlayerRoom(playerId);
+    const shouldReturn = curRoom?.code === MMW_LOBBY_ROOM || curRoom?.code === MMW_ARENA_ROOM;
+    return {
+      returnRoomCode: shouldReturn ? savedReturn : null,
+      changed: wasInQueue || wasInRound || shouldReturn,
+    };
+  }
+
+  tickMmw(now = Date.now()): MmwTickResult {
+    const result: MmwTickResult = {
+      changed: false,
+      moveToLobby: [],
+      moveToArena: [],
+      moveToPublic: [],
+    };
+
+    if (this.mmw.phase === 0 && this.mmw.startsAt > 0 && now >= this.mmw.startsAt) {
+      if (this.mmw.queue.size >= 2) {
+        this.mmw.phase = 1;
+        this.mmw.round += 1;
+        this.mmw.players = new Set(this.mmw.queue);
+        this.mmw.queue.clear();
+        this.mmw.startsAt = 0;
+        this.mmw.endsAt = now + MMW_ROUND_MS;
+        result.moveToArena = [...this.mmw.players];
+        result.changed = true;
+      } else {
+        this.mmw.startsAt = 0;
+        result.changed = true;
+      }
+    } else if (this.mmw.phase === 1 && (this.mmw.players.size < 2 || (this.mmw.endsAt > 0 && now >= this.mmw.endsAt))) {
+      this.mmw.phase = 2;
+      this.mmw.endsAt = 0;
+      this.mmw.overEndsAt = now + MMW_OVER_MS;
+      result.changed = true;
+    } else if (this.mmw.phase === 2 && this.mmw.overEndsAt > 0 && now >= this.mmw.overEndsAt) {
+      this.mmw.phase = 0;
+      this.mmw.overEndsAt = 0;
+      result.moveToPublic = [...this.mmw.players];
+      this.mmw.players.clear();
+      if (this.mmw.queue.size >= 2) {
+        this.mmw.startsAt = now + MMW_COUNTDOWN_MS;
+      }
+      result.changed = true;
+    }
+
+    return result;
+  }
+
   /**
    * Returns public rooms sorted busiest-first as [code, playerCount] tuples,
-   * matching Gilla's GillaOS terminal `osRooms` format. Private rooms are never exposed.
+   * matching Gilla's GillaOS terminal `osRooms` format. Private & internal MMW rooms are hidden.
    */
   getPublicRoomList(): Array<[string, number]> {
     return [...this.rooms.values()]

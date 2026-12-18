@@ -216,28 +216,6 @@ const CORE_JSDOS_FILES = [
   '/js-dos/latest/emulators/wdosbox-x.wasm.ea',
 ];
 
-const GILLA_HTML_TTL_MS = 10 * 60 * 1000;
-let gillaHtmlCache: { html: string; expiresAt: number } | null = null;
-
-async function warmGillaHtml(): Promise<string | null> {
-  const now = Date.now();
-  if (gillaHtmlCache && now < gillaHtmlCache.expiresAt) {
-    return gillaHtmlCache.html;
-  }
-  const target = resolveSafeUpstreamUrl('gilla', '/');
-  if (!target) return null;
-  const res = await fetch(target.url, {
-    headers: upstreamHeaders('gilla'),
-    redirect: 'follow',
-    signal: AbortSignal.timeout(15000),
-  });
-  if (!res.ok) return null;
-  const rawHtml = await res.text();
-  const rewritten = rewriteGameHtml(rawHtml, 'gilla');
-  gillaHtmlCache = { html: rewritten, expiresAt: Date.now() + GILLA_HTML_TTL_MS };
-  return rewritten;
-}
-
 async function warmDosZoneEngine() {
   await Promise.allSettled(
     CORE_JSDOS_FILES.map(async (assetPath) => {
@@ -254,6 +232,27 @@ async function warmDosZoneEngine() {
       setCachedEngineAsset(target.cleanPath, buf, ct);
     })
   );
+}
+
+const GILLA_HTML_TTL_MS = 10 * 60 * 1000;
+let gillaHtmlCache: { html: string; expiresAt: number } | null = null;
+
+async function warmGillaHtml() {
+  const target = resolveSafeUpstreamUrl('gilla', '/');
+  if (!target) return;
+  const res = await fetch(target.url, {
+    headers: upstreamHeaders('gilla'),
+    redirect: 'follow',
+    signal: AbortSignal.timeout(15000),
+  });
+  if (!res.ok) return;
+  const html = await res.text();
+  if (html.length > 1000) {
+    gillaHtmlCache = {
+      html: rewriteGameHtml(html, 'gilla'),
+      expiresAt: Date.now() + GILLA_HTML_TTL_MS,
+    };
+  }
 }
 
 function upstreamHeaders(source: GameSourceId, reqHeaders?: express.Request['headers']): Record<string, string> {
@@ -317,7 +316,7 @@ async function startServer() {
     // Non-fatal: assets still cache lazily on first game launch
   });
   void warmGillaHtml().catch(() => {
-    // Non-fatal: Gilla HTML caches lazily on first game launch
+    // Non-fatal: Gilla HTML caches on first open if offline at boot
   });
 
   app.get('/data/:file(catalog\\.json|soundboard-seed\\.json)', async (req, res) => {
