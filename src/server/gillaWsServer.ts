@@ -4,7 +4,10 @@ import {
   GillaRoomManager,
   MAX_PLAYERS_PER_ROOM,
   createInitialRoomState,
+  serializeMonsterMode,
+  serializeSplashMode,
   type GillaPlayerProfile,
+  type GillaRoom,
 } from './gillaRoomManager.ts';
 import { isOwnerUsername, sanitizeUsername } from '../utils/profileUtils.ts';
 
@@ -27,6 +30,7 @@ export const DEFAULT_ICE_SERVERS = [
 
 const ROOM_BROADCAST_TYPES = new Set([
   'glass',
+  'gore',
   'splash',
   'sink',
   'mon',
@@ -38,7 +42,6 @@ const ROOM_BROADCAST_TYPES = new Set([
   'piece',
   'cut',
   'gunFire',
-  'knifeTake',
   'mako',
   'makoCaught',
   'cave',
@@ -111,6 +114,27 @@ export function attachGillaWebSocketServer(httpServer: HttpServer) {
       if (peerId === excludeId) continue;
       const peer = clients.get(peerId);
       if (peer) safeSend(peer.ws, payload);
+    }
+  };
+
+  const broadcastRoomModes = (room: GillaRoom, opts: { monster?: boolean; splash?: boolean }) => {
+    const now = Date.now();
+    if (opts.monster) {
+      broadcastToRoom(room.players.keys(), -1, { t: 'mode', ...serializeMonsterMode(room, now) });
+    }
+    if (opts.splash) {
+      broadcastToRoom(room.players.keys(), -1, { t: 'mode', ...serializeSplashMode(room, now) });
+    }
+  };
+
+  const broadcastMmwState = (extraIds: number[] = []) => {
+    const now = Date.now();
+    const recipients = new Set<number>([...manager.getMmwRecipientIds(), ...extraIds]);
+    for (const id of recipients) {
+      const peer = clients.get(id);
+      if (peer) {
+        safeSend(peer.ws, manager.serializeMmwForPlayer(id, now));
+      }
     }
   };
 
@@ -202,6 +226,9 @@ export function attachGillaWebSocketServer(httpServer: HttpServer) {
         t: 'leave',
         id: client.playerId,
       });
+      if (result.previousRoom.remainingPeerIds.length > 0) {
+        broadcastRoomModes(result.previousRoom.remainingRoom, { monster: true, splash: true });
+      }
     }
 
     const peerIds = [...result.room.players.keys()];
@@ -222,8 +249,11 @@ export function attachGillaWebSocketServer(httpServer: HttpServer) {
       iceServers: DEFAULT_ICE_SERVERS,
       peers: result.peers.map(serializePeer),
       owners,
-      state: createInitialRoomState(result.room.doors),
+      state: createInitialRoomState(result.room),
     });
+
+    // Sync updated player counts & mode states (`enough`, `who`) to everyone in the room
+    broadcastRoomModes(result.room, { monster: true, splash: true });
 
     safeSend(client.ws, {
       t: 'owner',
@@ -424,6 +454,113 @@ export function attachGillaWebSocketServer(httpServer: HttpServer) {
           break;
         }
 
+        case 'area': {
+          const updated = manager.setPlayerArea(playerId, msg.a);
+          if (updated && (updated.monsterChanged || updated.splashChanged)) {
+            broadcastRoomModes(updated.room, {
+              monster: updated.monsterChanged,
+              splash: updated.splashChanged,
+            });
+          }
+          break;
+        }
+
+        case 'vote': {
+          const res = manager.castVote(playerId, msg.m, msg.map);
+          if (res?.changed) {
+            broadcastRoomModes(res.room, {
+              monster: res.mode === 'monster',
+              splash: res.mode === 'splash',
+            });
+          }
+          break;
+        }
+
+        case 'dead': {
+          const res = manager.markMonsterPlayerDead(playerId);
+          if (res?.changed) {
+            broadcastRoomModes(res.room, { monster: true });
+          }
+          break;
+        }
+
+        case 'knifeTake': {
+          const taken = manager.takeMonsterKnife(playerId, msg.k);
+          if (taken) {
+            broadcastToRoom(taken.room.players.keys(), -1, {
+              t: 'knife',
+              k: taken.knifeIndex,
+              by: taken.ownerId,
+            });
+          }
+          break;
+        }
+
+        case 'stab': {
+          const res = manager.stabMonster(playerId, msg.id);
+          if (res) {
+            broadcastToRoom(res.room.players.keys(), -1, {
+              t: 'stabbed',
+              id: res.monsterId,
+              by: playerId,
+              n: res.stabs,
+              at: Array.isArray(msg.at) ? msg.at : undefined,
+            });
+            if (res.monsterDown) {
+              broadcastToRoom(res.room.players.keys(), -1, {
+                t: 'monsterDown',
+                id: res.monsterId,
+              });
+              broadcastRoomModes(res.room, { monster: true });
+            }
+          }
+          break;
+        }
+
+        case 'through': {
+          const res = manager.markSplashThrough(playerId);
+          if (res?.changed) {
+            broadcastRoomModes(res.room, { splash: true });
+          }
+          break;
+        }
+
+        case 'died': {
+          const res = manager.markSplashDied(playerId);
+          if (res?.changed) {
+            broadcastRoomModes(res.room, { splash: true });
+          }
+          break;
+        }
+
+        case 'stood': {
+          const res = manager.markSplashPlatformStood(playerId, msg.i);
+          if (res) {
+            broadcastToRoom(res.room.players.keys(), -1, {
+              t: 'sink',
+              i: res.platIndex,
+              age: 0,
+            });
+          }
+          break;
+        }
+
+        case 'mmwJoin': {
+          const res = manager.joinMmwQueue(playerId);
+          handleJoinOrSwitchRoom(client, res.moveToRoom);
+          broadcastMmwState();
+          break;
+        }
+
+        case 'mmwLeave': {
+          const res = manager.leaveMmwQueue(playerId);
+          if (res.moveToPublic) {
+            handleJoinOrSwitchRoom(client, '');
+          }
+          broadcastMmwState([playerId]);
+          break;
+        }
+
         case 'save': {
           manager.saveAccountData(deviceId, msg.data);
           break;
@@ -463,6 +600,7 @@ export function attachGillaWebSocketServer(httpServer: HttpServer) {
           } else if (TARGETED_OR_RELAY_TYPES.has(type)) {
             broadcastToRoom(room.players.keys(), playerId, {
               ...msg,
+              by: playerId,
               from: playerId,
             });
           }
@@ -473,26 +611,67 @@ export function attachGillaWebSocketServer(httpServer: HttpServer) {
 
     ws.on('close', () => {
       clients.delete(playerId);
+      const mmwLeft = manager.leaveMmwQueue(playerId);
       const left = manager.leaveRoom(playerId);
       if (left) {
         broadcastToRoom(left.remainingPeerIds, playerId, {
           t: 'leave',
           id: playerId,
         });
-        const remainingRoom =
-          left.remainingPeerIds.length > 0
-            ? manager.getPlayerRoom(left.remainingPeerIds[0])
-            : null;
-        if (remainingRoom) {
-          broadcastToRoom(remainingRoom.players.keys(), -1, {
+        if (left.remainingRoom) {
+          broadcastToRoom(left.remainingRoom.players.keys(), -1, {
             t: 'monOwner',
-            owners: manager.getMonsterOwners(remainingRoom),
+            owners: manager.getMonsterOwners(left.remainingRoom),
           });
+          broadcastRoomModes(left.remainingRoom, { monster: true, splash: true });
         }
+      }
+      if (mmwLeft.moveToPublic) {
+        broadcastMmwState();
       }
       broadcastPongSummary();
     });
   });
+
+  const tickTimer = setInterval(() => {
+    const now = Date.now();
+    for (const room of manager.getAllRooms()) {
+      const tick = manager.tickRoomModes(room, now);
+      if (tick.monsterUpdated || tick.splashUpdated) {
+        broadcastRoomModes(room, {
+          monster: tick.monsterUpdated,
+          splash: tick.splashUpdated,
+        });
+      }
+      if (tick.knivesStarted) {
+        broadcastToRoom(room.players.keys(), -1, {
+          t: 'knives',
+          round: tick.knivesStarted.round,
+          map: tick.knivesStarted.map,
+          seed: tick.knivesStarted.seed,
+          taken: tick.knivesStarted.taken,
+        });
+      }
+    }
+
+    const mmwTick = manager.tickMmw(now);
+    if (mmwTick.launchPlayerIds.length > 0 && mmwTick.launchRoom) {
+      for (const id of mmwTick.launchPlayerIds) {
+        const peer = clients.get(id);
+        if (peer) handleJoinOrSwitchRoom(peer, mmwTick.launchRoom);
+      }
+      broadcastMmwState(mmwTick.launchPlayerIds);
+    } else if (mmwTick.returnToPublicIds.length > 0) {
+      for (const id of mmwTick.returnToPublicIds) {
+        const peer = clients.get(id);
+        if (peer) handleJoinOrSwitchRoom(peer, '');
+      }
+      broadcastMmwState(mmwTick.returnToPublicIds);
+    } else if (mmwTick.changed) {
+      broadcastMmwState();
+    }
+  }, 400);
+  tickTimer.unref();
 
   return {
     getStatus: () => ({
