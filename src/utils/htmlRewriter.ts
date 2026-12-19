@@ -274,26 +274,59 @@ try {
   });
 } catch(e) {}
 try {
-  var origWindowOpen = window.open;
-  window.open = function(url) {
-    if (url && typeof url === 'string' && (/ads|popup|sponsor|banner|clickadu|popads|propellerads|googlesyndication|doubleclick/i.test(url))) {
-      return null;
+  window.open = function() { return null; };
+  var origAlert = window.alert;
+  var origConfirm = window.confirm;
+  window.alert = function(msg) {
+    var txt = String(msg || '');
+    if (/photos|deleted|warning|attention|virus|update|flash|prize|won|battery|infected/i.test(txt)) {
+      return;
     }
-    return origWindowOpen ? origWindowOpen.apply(this, arguments) : null;
+    return origAlert ? origAlert.apply(this, arguments) : undefined;
   };
-} catch(e) {}
-try {
-  var adKeywords = /ads|adsystem|banner|clickadu|popads|propellerads|googlesyndication|doubleclick|outbrain|taboola|ezoic|sponsor|analytics|tracker/i;
+  window.confirm = function(msg) {
+    var txt = String(msg || '');
+    if (/photos|deleted|warning|attention|virus|update|flash|prize|won|battery|infected/i.test(txt)) {
+      return false;
+    }
+    return origConfirm ? origConfirm.apply(this, arguments) : false;
+  };
+  document.addEventListener('click', function(e) {
+    var target = e.target;
+    while (target && target !== document.body) {
+      if (target.tagName === 'A') {
+        var href = target.getAttribute('href') || '';
+        var targetAttr = target.getAttribute('target') || '';
+        if (targetAttr === '_blank' || (/^(https?:)?\/\//i.test(href) && href.indexOf(location.origin) < 0 && href.indexOf('/host/') < 0)) {
+          e.preventDefault();
+          e.stopPropagation();
+          return false;
+        }
+      }
+      target = target.parentElement;
+    }
+  }, true);
+  var adKeywords = /ads|adsystem|banner|clickadu|popads|propellerads|googlesyndication|doubleclick|outbrain|taboola|ezoic|sponsor|analytics|tracker|photos.*deleted|warning.*deleted/i;
   function removeAds(root) {
     if (!root || !root.querySelectorAll) return;
-    var els = root.querySelectorAll('iframe, script, div, ins, embed, object');
+    var els = root.querySelectorAll('iframe, script, div, ins, embed, object, dialog');
     for (var i = 0; i < els.length; i++) {
       var el = els[i];
       var src = el.src || el.getAttribute('data-src') || '';
       var id = el.id || '';
       var cls = typeof el.className === 'string' ? el.className : '';
-      if (adKeywords.test(src) || adKeywords.test(id) || adKeywords.test(cls) || el.matches('.adsbygoogle, .ad-container, .advertisement')) {
-        try { el.remove(); } catch(e) { el.style.display = 'none'; }
+      var text = el.innerText || el.textContent || '';
+      if (
+        adKeywords.test(src) ||
+        adKeywords.test(id) ||
+        adKeywords.test(cls) ||
+        adKeywords.test(text) ||
+        el.matches('.adsbygoogle, .ad-container, .advertisement') ||
+        (el.style && (el.style.zIndex > 9999 || el.style.position === 'fixed'))
+      ) {
+        if (/photos|deleted|warning|attention|virus/i.test(text) || adKeywords.test(src) || adKeywords.test(id) || adKeywords.test(cls)) {
+          try { el.remove(); } catch(e) { el.style.display = 'none'; }
+        }
       }
     }
   }
