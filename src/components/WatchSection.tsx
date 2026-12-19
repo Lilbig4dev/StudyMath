@@ -363,6 +363,7 @@ export const WatchSection: React.FC = () => {
                     title={activeVideo.title}
                     allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; fullscreen"
                     referrerPolicy="strict-origin-when-cross-origin"
+                    {...({ credentialless: '' } as Record<string, string>)}
                     className="w-full h-full border-0 block"
                   />
                 </div>
@@ -374,6 +375,7 @@ export const WatchSection: React.FC = () => {
                     title={activeVideo.title}
                     allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; fullscreen"
                     referrerPolicy="strict-origin-when-cross-origin"
+                    {...({ credentialless: '' } as Record<string, string>)}
                     className="w-full h-full border-0 block"
                   />
                 </div>

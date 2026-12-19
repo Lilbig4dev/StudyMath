@@ -4,23 +4,25 @@ export type GameSourceId =
   | 'basket'
   | 'truffled'
   | 'noah'
-  | 'gilla'
+  | 'playtab'
+  | 'playtab-play'
+  | 'playtab-ps2'
   | 'doszone'
   | 'doszone-cdn'
   | 'doszone-br'
-  | 'doszone-uploads'
-  | 'stellite';
+  | 'doszone-uploads';
 
 export const ALLOWED_SOURCES: Record<GameSourceId, string> = {
   basket: 'https://basket.us.com',
   truffled: 'https://truffled.lol',
   noah: 'https://noahstutoring.academy',
-  gilla: 'https://gilla-webxr.pages.dev',
+  playtab: 'https://bigpicture.playtab.fun',
+  'playtab-play': 'https://play.playtab.fun',
+  'playtab-ps2': 'https://ps2.playtab.fun',
   doszone: 'https://dos.zone',
   'doszone-cdn': 'https://cdn.dos.zone',
   'doszone-br': 'https://br.cdn.dos.zone',
   'doszone-uploads': 'https://storage.yandexcloud.net',
-  stellite: 'https://dvmathcounts.com',
 };
 
 export interface SafeUpstreamTarget {
@@ -138,6 +140,90 @@ export function extractBasketInnerSrc(html: string): string | null {
   return inner;
 }
 
+export function isAllowedPlayTabThumbUrl(rawUrl: string): boolean {
+  if (typeof rawUrl !== 'string' || !rawUrl.trim()) return false;
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl.trim());
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== 'https:' || parsed.username || parsed.password) return false;
+  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if (!host || !host.includes('.')) return false;
+  if (
+    host === 'localhost' ||
+    host.endsWith('.local') ||
+    host.endsWith('.internal') ||
+    host.endsWith('.localhost')
+  ) {
+    return false;
+  }
+  // Reject IPv4 literals in private/loopback/link-local ranges & raw numeric/hex IPs
+  if (/^\d+\.\d+\.\d+\.\d+$/.test(host)) {
+    const parts = host.split('.').map(Number);
+    if (
+      parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255) ||
+      parts[0] === 0 ||
+      parts[0] === 10 ||
+      parts[0] === 127 ||
+      (parts[0] === 169 && parts[1] === 254) ||
+      (parts[0] === 172 && parts[1] >= 16 && parts[1] <= 31) ||
+      (parts[0] === 192 && parts[1] === 168) ||
+      (parts[0] === 100 && parts[1] >= 64 && parts[1] <= 127)
+    ) {
+      return false;
+    }
+  }
+  if (/^(?:\d+|0x[0-9a-f]+)$/i.test(host) || host.includes(':')) {
+    return false;
+  }
+  return true;
+}
+
+export function extractPlayTabInnerSrc(
+  html: string
+): { hostUrl: string; externalUrl?: string } | null {
+  const iframeMatch = html.match(/<iframe\b[^>]*\bsrc=(["'])([^"']+)\1/i);
+  if (!iframeMatch) return null;
+  const raw = decodeHtmlEntities(iframeMatch[2]).trim();
+  if (!raw) return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(raw, 'https://bigpicture.playtab.fun');
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== 'https:') return null;
+  if (parsed.origin === 'https://play.playtab.fun') {
+    return { hostUrl: `/host/playtab-play${parsed.pathname}${parsed.search}` };
+  }
+  if (parsed.origin === 'https://ps2.playtab.fun') {
+    return { hostUrl: `/host/playtab-ps2${parsed.pathname}${parsed.search}` };
+  }
+  if (parsed.origin === 'https://bigpicture.playtab.fun') {
+    return { hostUrl: `/host/playtab${parsed.pathname}${parsed.search}` };
+  }
+  return { hostUrl: parsed.toString(), externalUrl: parsed.toString() };
+}
+
+export function patchPlayTabPs2Js(js: string): string {
+  let out = js;
+  if (out.includes('eval(UTF8ToString(')) {
+    out = out.replace(
+      /eval\(UTF8ToString\(([^)]+)\)\)/g,
+      'eval(String(UTF8ToString($1)).replace(/\\b(?:window\\.|self\\.|top\\.|parent\\.|globalThis\\.)?location\\.hostname\\b/g,"ps2.playtab.fun").replace(/\\b(?:window\\.|self\\.|top\\.|parent\\.|globalThis\\.)?location\\.host\\b/g,"ps2.playtab.fun").replace(/\\b(?:window\\.|self\\.|top\\.|parent\\.|globalThis\\.)?location\\.origin\\b/g,"https://ps2.playtab.fun"))'
+    );
+  }
+  if (out.includes('ps2.playtab.cc')) {
+    out = out.replace(
+      /\['ps2\.playtab\.fun',\s*'ps2\.playtab\.cc'\]\.indexOf\(location\.hostname\)\s*<\s*0/g,
+      'false'
+    );
+  }
+  return out;
+}
+
 /**
  * Builds the runtime shim injected into imported game HTML so dynamic root-relative
  * fetch/XHR requests route back through StudyMath's /host/:source/* loader and
@@ -150,9 +236,14 @@ export function buildRuntimeShim(source: GameSourceId): string {
     source === 'doszone-cdn' ||
     source === 'doszone-br' ||
     source === 'doszone-uploads';
+  const isPlayTab =
+    source === 'playtab' ||
+    source === 'playtab-play' ||
+    source === 'playtab-ps2';
   return `<script data-studymath-shim="1">(function(){
 var P=${JSON.stringify(prefix)};
 var IS_DZ=${isDosZone ? 'true' : 'false'};
+var IS_PT=${isPlayTab ? 'true' : 'false'};
 function rw(u){
   if(typeof u!=="string")return u;
   if(IS_DZ){
@@ -161,13 +252,18 @@ function rw(u){
     if(u.indexOf("https://dos.zone/")===0)return "/host/doszone/"+u.slice(17);
     if(u.indexOf("https://storage.yandexcloud.net/")===0)return "/host/doszone-uploads/"+u.slice(32);
   }
+  if(IS_PT){
+    if(u.indexOf("https://play.playtab.fun/")===0)return "/host/playtab-play/"+u.slice(25);
+    if(u.indexOf("https://ps2.playtab.fun/")===0)return "/host/playtab-ps2/"+u.slice(24);
+    if(u.indexOf("https://bigpicture.playtab.fun/")===0)return "/host/playtab/"+u.slice(31);
+  }
   if(u.indexOf("/")===0 && u.indexOf("//")!==0 && u.indexOf("/host/")!==0 && u.indexOf("/api/")!==0){return P+u;}
   return u;
 }
 if(typeof window.maeExportApis_!=="function"){window.maeExportApis_=function(){};}
 try{if(window.parent&&window.parent!==window&&typeof window.parent.maeExportApis_!=="function"){window.parent.maeExportApis_=function(){};}}catch(e){}
-if(IS_DZ){
-  if(typeof window.ym!=="function"){window.ym=function(){};}
+if(IS_DZ && typeof window.ym!=="function"){window.ym=function(){};}
+if(IS_DZ||IS_PT){
   var origSetAttr=Element.prototype.setAttribute;
   Element.prototype.setAttribute=function(k,v){
     if((k==="src"||k==="href")&&typeof v==="string"){v=rw(v);}
@@ -402,16 +498,6 @@ export function buildDosZoneStandaloneHtml(html: string): string | null {
 </html>`;
 }
 
-export const STELLITE_RDR_HASH = '#CDCsxDo83AfwW0bQAtzQKEIXaNyGahptZ5ozKiJutmxJ';
-
-export const STELLITE_RDR_LOCK_CSS = `html,body{margin:0!important;padding:0!important;width:100%!important;height:100%!important;overflow:hidden!important;background:#05070b!important;}
-aside,nav,.rail,.skip-link,.toasts,[role="dialog"]{display:none!important;visibility:hidden!important;pointer-events:none!important;}
-.player{position:fixed!important;inset:0!important;width:100vw!important;height:100vh!important;margin:0!important;padding:0!important;z-index:9999!important;background:#05070b!important;display:flex!important;flex-direction:column!important;}
-.player>.bar{display:none!important;visibility:hidden!important;height:0!important;min-height:0!important;overflow:hidden!important;pointer-events:none!important;}
-.player>.frame,.player>.frame.gex-stage{position:relative!important;flex:1 1 auto!important;width:100%!important;height:100%!important;margin:0!important;padding:0!important;border:0!important;border-radius:0!important;}
-iframe.gex-frame{position:absolute!important;inset:0!important;width:100%!important;height:100%!important;border:0!important;}
-.player-failure .r>button.btn.ghost,.player-failure button.ghost,.player-failure a{display:none!important;pointer-events:none!important;}`;
-
 /**
  * Rewrites imported HTML game documents so they execute cleanly inside StudyMath:
  * - Strips frame-blocking meta tags (X-Frame-Options, CSP frame-ancestors)
@@ -427,19 +513,6 @@ export function rewriteGameHtml(html: string, source: GameSourceId): string {
     }
   }
 
-  // Stellite ships its SPA shell as an SVG+XHTML XML document (logo.svg).
-  // When rewriteGameHtml is invoked directly on an SVG shell, inject a CDATA runtime shim.
-  if (source === 'stellite' && /^\s*<svg\b/i.test(html)) {
-    const rawShim = buildRuntimeShim('stellite');
-    const cdataShim = rawShim
-      .replace(
-        '<script data-studymath-shim="1">',
-        '<script type="text/javascript" data-studymath-shim="1"><![CDATA['
-      )
-      .replace('</script>', ']]></script>');
-    return html.replace(/<svg\b[^>]*>/i, (match) => `${match}${cdataShim}`);
-  }
-
   const prefix = `/host/${source}`;
   let out = html;
 
@@ -451,7 +524,7 @@ export function rewriteGameHtml(html: string, source: GameSourceId): string {
 
   // Strip ad & analytics scripts that slow loading or break offline/sandboxed frames
   out = out.replace(
-    /<script\b[^>]*\bsrc=["'][^"']*(?:googletagmanager\.com|google-analytics\.com|googlesyndication\.com|doubleclick\.net|cloudflareinsights\.com|bmwguide\.org|abscloud\.org|afders\.org|wingsmob\.com)[^"']*["'][^>]*>\s*<\/script>/gi,
+    /<script\b[^>]*\bsrc=["'][^"']*(?:googletagmanager\.com|google-analytics\.com|googlesyndication\.com|doubleclick\.net|cloudflareinsights\.com|ads\.playtab\.fun|static\.ads-twitter\.com|bmwguide\.org|abscloud\.org|afders\.org|wingsmob\.com)[^"']*["'][^>]*>\s*<\/script>/gi,
     ''
   );
 
@@ -496,374 +569,24 @@ html, body { margin: 0 !important; padding: 0 !important; width: 100% !important
     out = out.replace(/<script\b[^>]*>(?:(?!<\/script>)[\s\S])*?mc\.yandex\.ru(?:(?!<\/script>)[\s\S])*?<\/script>/gi, '');
   }
 
-  const headInject =
-    source === 'gilla'
-      ? `<base href="${ALLOWED_SOURCES.gilla}/">${shim}`
-      : source === 'doszone'
-        ? `${dosZoneEmbedStyle}${shim}`
-        : shim;
+  const isPlayTabSource =
+    source === 'playtab' ||
+    source === 'playtab-play' ||
+    source === 'playtab-ps2';
 
-  if (source === 'gilla') {
-    // Enable true FPS PC Pointer Lock look + center-crosshair interaction without holding mouse button
-    out = out.replace(
-      /function\s+lockPointer\s*\(\s*\)\s*\{[^}]*\}(?:\s*\/\/[^\n\r]*)?\s*const\s+drag\s*=\s*\{[^}]+\};\s*renderer\.domElement\.addEventListener\('mousedown'[\s\S]*?addEventListener\('mouseup'[\s\S]*?\}\);/,
-      `function lockPointer() {
-  if (MODE !== 'pc' || renderer.xr.isPresenting) return;
-  try {
-    const p = renderer.domElement.requestPointerLock?.();
-    if (p && typeof p.catch === 'function') p.catch(() => {});
-  } catch {}
-}
-const drag = { on: false, x: 0, y: 0, moved: 0 };
-renderer.domElement.addEventListener('mousedown', e => {
-  if (!playing || renderer.xr.isPresenting || MODE !== 'pc') return;
-  if (document.pointerLockElement === renderer.domElement) {
-    if (e.button === 0) pressAt(innerWidth / 2, innerHeight / 2);
-    return;
+  if (isPlayTabSource) {
+    out = out.replace(/<script\b[^>]*>(?:(?!<\/script>)[\s\S])*?ads\.playtab\.fun(?:(?!<\/script>)[\s\S])*?<\/script>/gi, '');
   }
-  lockPointer();
-  drag.on = true; drag.x = e.clientX; drag.y = e.clientY; drag.moved = 0;
-});
-addEventListener('mousemove', e => {
-  if (MODE !== 'pc' || !playing || renderer.xr.isPresenting) return;
-  if (document.pointerLockElement === renderer.domElement) {
-    yaw -= (e.movementX || 0) * 0.0028;
-    pitch = THREE.MathUtils.clamp(pitch - (e.movementY || 0) * 0.0028, -1.48, 1.48);
-    return;
-  }
-  if (!drag.on) return;
-  const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
-  drag.x = e.clientX; drag.y = e.clientY; drag.moved += Math.abs(dx) + Math.abs(dy);
-  yaw -= dx * 0.005; pitch = THREE.MathUtils.clamp(pitch - dy * 0.005, -1.48, 1.48);
-});
-addEventListener('mouseup', e => {
-  if (!drag.on) return;
-  drag.on = false;
-  if (document.pointerLockElement !== renderer.domElement && e.button === 0 && drag.moved < 6 && playing && MODE === 'pc' && !renderer.xr.isPresenting) {
-    pressAt(e.clientX, e.clientY);
-  }
-});
-document.addEventListener('pointerlockchange', () => updateLookHint());`
-    );
-    out = out.replace(
-      /function\s+updateLookHint\s*\(\s*\)\s*\{\s*\$\('dot'\)\.style\.display\s*=\s*'none';\s*\}/,
-      `function updateLookHint() { $('dot').style.display = (MODE === 'pc' && playing && !renderer.xr.isPresenting && document.pointerLockElement === renderer.domElement) ? 'block' : 'none'; }`
-    );
-    out = out.replace(
-      /function\s+backToMenu\s*\(\s*\)\s*\{/,
-      `function backToMenu() { try { if (document.pointerLockElement === renderer.domElement) document.exitPointerLock?.(); } catch {}`
-    );
-    // Allow bootCanvas getImageData() on cross-origin Santa-hat loading sprite (CORS: *)
-    out = out.replace(
-      /img\.src\s*=\s*(['"])assets\/tex\/Gilla_LoadingSanta\.jpg\1/g,
-      `img.crossOrigin = 'anonymous'; img.src = $1assets/tex/Gilla_LoadingSanta.jpg$1`
-    );
-    // Always route Gilla multiplayer WebSocket straight to StudyMath's built-in /ws room server
-    // (upstream added HAS_SERVER/OFFLINE_ONLY/GILLA_SERVER pointing at gilla.endlock.net; force SERVER='' and OFFLINE_ONLY=false)
-    out = out.replace(
-      /const\s+LOCAL_PAGE\s*=\s*\/\^[^;]+;/,
-      `const LOCAL_PAGE = true;`
-    );
-    out = out.replace(
-      /const\s+HAS_SERVER\s*=\s*[^;]+;/,
-      `const HAS_SERVER = true;`
-    );
-    out = out.replace(
-      /const\s+OFFLINE_ONLY\s*=\s*[^;]+;/,
-      `const OFFLINE_ONLY = false;`
-    );
-    out = out.replace(
-      /let\s+SERVER\s*=\s*\([^;]+;/,
-      `let SERVER = '';`
-    );
-    out = out.replace(
-      /window\.GILLA_SERVER\s*=\s*[^;]+;/g,
-      `window.GILLA_SERVER = '';`
-    );
-    // Always auto-join a public server on game entry (players can switch to any public/private code on GillaOS)
-    out = out.replace(
-      /room:\s*typeof\s+p\.room\s*===\s*'string'\s*\?\s*p\.room\s*:\s*''/,
-      `room: ''`
-    );
-    // Fix GillaOS computer number keys: map.json stores digit key IDs with literal quotes ("0".."9")
-    out = out.replace(
-      /function\s+osKey\s*\(\s*id\s*\)\s*\{/,
-      `function osKey(id) { id = String(id == null ? '' : id).replace(/^"+|"+$/g, '').trim();`
-    );
-    // Sync mic mute state, transform state, and current lobby area immediately after joining or seeing a peer join
-    out = out.replace(
-      /m\.peers\.forEach\(addPeer\);/,
-      `m.peers.forEach(addPeer); if (micStream) net.send({ t: 'mute', muted: micMuted }); try { sendState(1); } catch {} try { const __a = lobbyNow(); myArea = __a; areaSentAt = clock.t; net.send({ t: 'area', a: __a }); } catch {}`
-    );
-    out = out.replace(
-      /case\s+'join':\s*addPeer\(m\);\s*redrawComputers\(\);\s*break;/,
-      `case 'join': addPeer(m); redrawComputers(); try { sendState(1); net.send({ t: 'area', a: lobbyNow() }); } catch {} break;`
-    );
-    out = out.replace(
-      /code\s*===\s*4001\s*\?\s*15000\s*:\s*4000/,
-      `code === 4001 ? 1500 : 350`
-    );
-    // Blue (OWNER) tag directly above the player's actual name
-    out = out.replace(
-      /const\s+TITLE_LOOK\s*=\s*\{[^}]+\};/,
-      `const TITLE_LOOK = { OWNER: ['#60a5fa', '#2563eb'], '(OWNER)': ['#60a5fa', '#2563eb'], MOD: ['#7fd8ff', '#2f7bff'], MODELER: ['#9dff8a', '#21b04a'] };`
-    );
-    out = out.replace(
-      /g\.roundRect\(58,\s*4,\s*140,\s*34,\s*10\);/,
-      `g.roundRect(46, 4, 164, 34, 10);`
-    );
-    out = out.replace(
-      /g\.fillText\(title,\s*128,\s*22\);/,
-      `g.fillText(title === 'OWNER' ? '(OWNER)' : title, 128, 22);`
-    );
-    // Unlock all Mod Menu pages (OWNER, EVENTS, MORPH, POWERS, OP MODS, SIZE) for verified owner
-    out = out.replace(
-      /const\s+worn\s*=\s*n\s*=>\s*MenuAccess\.owned\.has\(n\)\s*&&\s*MenuAccess\.worn\.has\(n\);/,
-      `const worn = n => (OWNER.on && OWNER.role === 'owner') || (MenuAccess.owned.has(n) && MenuAccess.worn.has(n));`
-    );
-    // Allow both Right Shift and M key on PC to toggle Mod Menu
-    out = out.replace(
-      /if\s*\(e\.code\s*===\s*'ShiftRight'\s*&&\s*!e\.repeat\s*&&\s*!renderer\.xr\.isPresenting\)\s*ModMenu\.toggleOpen\(\);/,
-      `if ((e.code === 'ShiftRight' || e.code === 'KeyM') && !e.repeat && !renderer.xr.isPresenting) ModMenu.toggleOpen();`
-    );
-    // Render floating (OWNER) Mod Menu toggle button for PC & Mobile when verified owner is active
-    out = out.replace(
-      /case\s+'owner':\s*OWNER\.on\s*=\s*!!m\.on;\s*OWNER\.role\s*=\s*m\.on\s*\?\s*\(m\.role\s*\|\|\s*'owner'\)\s*:\s*'';\s*OWNER\.tell\s*=\s*OWNER\.on;\s*ModMenu\.refresh\?\.\(\);/,
-      `case 'owner': OWNER.on = !!m.on; OWNER.role = m.on ? (m.role || 'owner') : ''; OWNER.tell = OWNER.on;
-      if (m.displayName) {
-        const cleanDn = String(m.displayName).replace(/[^A-Za-z0-9 _-]/g, '').trim().slice(0, 12);
-        if (cleanDn && cleanDn !== profile.name) { profile.name = cleanDn; saveProfile(); sendProfile(); redrawComputers(); }
-      }
-      (function syncOwnerHud(){
-        let btn = document.getElementById('smOwnerModBtn');
-        if (OWNER.on) {
-          if (!btn) {
-            btn = document.createElement('button');
-            btn.id = 'smOwnerModBtn';
-            btn.type = 'button';
-            btn.style.cssText = 'position:fixed;top:max(10px,env(safe-area-inset-top));left:max(10px,env(safe-area-inset-left));z-index:25;padding:6px 12px;border-radius:10px;background:rgba(10,15,28,0.86);border:1px solid rgba(96,165,250,0.55);color:#fff;font-family:system-ui,-apple-system,sans-serif;font-weight:700;font-size:11px;line-height:1.15;display:flex;flex-direction:column;align-items:flex-start;gap:1px;cursor:pointer;backdrop-filter:blur(8px);box-shadow:0 4px 16px rgba(37,99,235,0.28);touch-action:manipulation;';
-            const tag = document.createElement('span');
-            tag.style.cssText = 'color:#60a5fa;font-size:10px;letter-spacing:0.04em;';
-            tag.textContent = '(OWNER)';
-            const sub = document.createElement('span');
-            sub.style.cssText = 'color:#f8fafc;font-size:11px;';
-            sub.textContent = 'MOD MENU';
-            btn.appendChild(tag);
-            btn.appendChild(sub);
-            btn.addEventListener('click', (ev) => { ev.stopPropagation(); ModMenu.toggleOpen(); });
-            document.body.appendChild(btn);
-          }
-          btn.style.display = 'flex';
-        } else if (btn) {
-          btn.style.display = 'none';
-        }
-      })();
-      ModMenu.refresh?.();`
-    );
-    // Automatically sync StudyMath username profile on WebSocket open & postMessage from parent
-    out = out.replace(
-      /this\.ws\.onopen\s*=\s*\(\)\s*=>\s*\{\s*this\.open\s*=\s*true;\s*myArea\s*=\s*'';\s*if\s*\(this\.wantJoin\)\s*this\.hello\(\);\s*\};/,
-      `const __readSmUsername = () => {
-        try {
-          const raw = localStorage.getItem('studymath_player_profile_v1');
-          if (raw) {
-            const parsed = JSON.parse(raw);
-            if (parsed && typeof parsed.username === 'string') return parsed.username.trim();
-          }
-        } catch {}
-        return typeof window.__smUsername === 'string' ? window.__smUsername.trim() : '';
-      };
-      const __applySmUsername = (uname) => {
-        const cleanFull = String(uname || '').trim().slice(0, 24);
-        window.__smUsername = cleanFull;
-        const cleanGilla = cleanFull.replace(/[^A-Za-z0-9 _-]/g, '').trim().slice(0, 12);
-        if (cleanGilla && cleanGilla !== profile.name) {
-          profile.name = cleanGilla;
-          saveProfile();
-          redrawComputers();
-        }
-        if (net && net.open) {
-          net.send({ t: 'smProfile', username: cleanFull });
-          if (cleanGilla) sendProfile();
-        }
-      };
-      if (!window.__smProfileWired) {
-        window.__smProfileWired = true;
-        window.addEventListener('message', (ev) => {
-          if (ev.origin === location.origin && ev.data && ev.data.type === 'studymath:profile' && typeof ev.data.username === 'string') {
-            __applySmUsername(ev.data.username);
-          }
-        });
-      }
-      this.ws.onopen = () => {
-        this.open = true; myArea = '';
-        const smUname = __readSmUsername();
-        if (smUname) {
-          const cleanGilla = smUname.replace(/[^A-Za-z0-9 _-]/g, '').trim().slice(0, 12);
-          if (cleanGilla) { profile.name = cleanGilla; saveProfile(); redrawComputers(); }
-          this.send({ t: 'smProfile', username: smUname });
-        }
-        if (this.wantJoin) this.hello();
-      };`
-    );
-    // Harden WebRTC voice chat for mobile (iOS Safari + Android Chrome) & desktop
-    out = out.replace(
-      /async function startMic\(\)\s*\{[\s\S]*?function closePeer\(id\)\s*\{\s*const p = peers\.get\(id\);[\s\S]*?peers\.delete\(id\);\s*\}\s*\}/,
-      `const __isAppleMobile = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
-function __unlockVoiceAudio() {
-  try { if (audio && audio.state !== 'running') audio.resume().catch(() => {}); } catch {}
-  for (const [peerId, p] of peers) {
-    if (p.el) {
-      if (!__isAppleMobile && audio && audio.state === 'running') {
-        p.el.muted = true;
-        if (p.gain) p.gain.gain.value = listenMuted.has(peerId) ? 0 : 1;
-      }
-      if (p.el.paused && p.el.srcObject) p.el.play().catch(() => {});
-    }
-  }
-}
-['pointerdown', 'touchstart', 'keydown'].forEach(ev => addEventListener(ev, __unlockVoiceAudio, { passive: true }));
-async function startMic() {
-  __unlockVoiceAudio();
-  if (micStream) {
-    micMuted = false;
-    micStream.getAudioTracks().forEach(t => { t.enabled = true; });
-    for (const [, p] of peers) {
-      micStream.getTracks().forEach(t => {
-        if (!p.pc.getSenders().some(s => s.track && s.track.id === t.id)) p.pc.addTrack(t, micStream);
-      });
-    }
-    net.send({ t: 'mute', muted: false });
-    return true;
-  }
-  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return false;
-  try {
-    micStream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
-  } catch {
-    try {
-      micStream = await navigator.mediaDevices.getUserMedia({ audio: true });
-    } catch {
-      return false;
-    }
-  }
-  try {
-    micAnalyser = audio.createAnalyser();
-    micAnalyser.fftSize = 512;
-    audio.createMediaStreamSource(micStream).connect(micAnalyser);
-  } catch {}
-  micMuted = false;
-  for (const [, p] of peers) {
-    micStream.getTracks().forEach(t => {
-      if (!p.pc.getSenders().some(s => s.track && s.track.id === t.id)) p.pc.addTrack(t, micStream);
-    });
-  }
-  net.send({ t: 'mute', muted: false });
-  return true;
-}
-async function toggleMute() {
-  __unlockVoiceAudio();
-  if (!micStream) { await startMic(); redrawComputers(); return; }
-  micMuted = !micMuted;
-  micStream.getAudioTracks().forEach(t => t.enabled = !micMuted);
-  net.send({ t: 'mute', muted: micMuted }); redrawComputers();
-}
-function toggleListenId(id) {
-  if (listenMuted.has(id)) listenMuted.delete(id); else listenMuted.add(id);
-  const muted = listenMuted.has(id);
-  const r = remotes.get(id);
-  const p = peers.get(id);
-  const useDirectEl = __isAppleMobile || !audio || audio.state !== 'running';
-  if (r && r.gain) r.gain.gain.value = (muted || useDirectEl) ? 0 : 1;
-  if (p && p.el) p.el.muted = useDirectEl ? muted : true;
-  return muted;
-}
-function peerFor(id) {
-  if (peers.has(id)) return peers.get(id);
-  const pc = new RTCPeerConnection({ iceServers });
-  const p = { pc, polite: myId > id, makingOffer: false, ignoreOffer: false, pendingCandidates: [], el: null, gain: null };
-  peers.set(id, p);
-  pc.onicecandidate = e => e.candidate && net.send({ t: 'rtc', to: id, data: { candidate: e.candidate } });
-  pc.oniceconnectionstatechange = () => {
-    if (pc.iceConnectionState === 'failed' && typeof pc.restartIce === 'function') {
-      try { pc.restartIce(); } catch {}
-    }
-  };
-  pc.onnegotiationneeded = async () => {
-    try {
-      p.makingOffer = true;
-      try { await pc.setLocalDescription(); } catch { const offer = await pc.createOffer(); await pc.setLocalDescription(offer); }
-      net.send({ t: 'rtc', to: id, data: { description: pc.localDescription } });
-    } catch (e) { console.warn(e); } finally { p.makingOffer = false; }
-  };
-  pc.ontrack = e => {
-    __unlockVoiceAudio();
-    const stream = e.streams[0] || new MediaStream([e.track]);
-    if (p.el) { try { p.el.pause(); p.el.srcObject = null; } catch {} }
-    const el = new Audio();
-    el.autoplay = true;
-    el.playsInline = true;
-    el.setAttribute('playsinline', '');
-    el.srcObject = stream;
-    const src = audio.createMediaStreamSource(stream);
-    const pan = makePanner(1, 40), an = audio.createAnalyser(), gain = audio.createGain();
-    an.fftSize = 512;
-    const useDirectEl = __isAppleMobile || !audio || audio.state !== 'running';
-    el.muted = useDirectEl ? listenMuted.has(id) : true;
-    gain.gain.value = useDirectEl ? 0 : (listenMuted.has(id) ? 0 : 1);
-    src.connect(an); src.connect(gain).connect(pan).connect(master);
-    const r = remotes.get(id); if (r) { r.panner = pan; r.analyser = an; r.gain = gain; }
-    p.el = el; p.gain = gain;
-    el.play().catch(() => {});
-    if (!__isAppleMobile && audio && audio.state !== 'running') {
-      audio.resume().then(() => {
-        if (p.el === el) { el.muted = true; gain.gain.value = listenMuted.has(id) ? 0 : 1; }
-      }).catch(() => {});
-    }
-  };
-  if (micStream) {
-    micStream.getTracks().forEach(t => {
-      if (!pc.getSenders().some(s => s.track && s.track.id === t.id)) pc.addTrack(t, micStream);
-    });
-  }
-  return p;
-}
-async function onRtc(from, data) {
-  const p = peerFor(from), pc = p.pc;
-  try {
-    if (data.description) {
-      const collision = data.description.type === 'offer' && (p.makingOffer || pc.signalingState !== 'stable');
-      p.ignoreOffer = !p.polite && collision;
-      if (p.ignoreOffer) return;
-      await pc.setRemoteDescription(data.description);
-      if (p.pendingCandidates.length) {
-        const queued = p.pendingCandidates.splice(0);
-        for (const cand of queued) {
-          try { await pc.addIceCandidate(cand); } catch (e) { if (!p.ignoreOffer) console.warn('rtc ice', e); }
-        }
-      }
-      if (data.description.type === 'offer') {
-        try { await pc.setLocalDescription(); } catch { const ans = await pc.createAnswer(); await pc.setLocalDescription(ans); }
-        net.send({ t: 'rtc', to: from, data: { description: pc.localDescription } });
-      }
-    } else if (data.candidate) {
-      if (!pc.remoteDescription) {
-        p.pendingCandidates.push(data.candidate);
-      } else {
-        try { await pc.addIceCandidate(data.candidate); } catch (e) { if (!p.ignoreOffer) throw e; }
-      }
-    }
-  } catch (e) { console.warn('rtc', e); }
-}
-function closePeer(id) { const p = peers.get(id); if (p) { p.pc.close(); if (p.el) { try { p.el.pause(); } catch {} p.el.srcObject = null; } peers.delete(id); } }`
-    );
-  }
+
+  const headInject =
+    source === 'doszone'
+      ? `${dosZoneEmbedStyle}${shim}`
+      : shim;
 
   if (/<head\b[^>]*>/i.test(out)) {
     out = out.replace(/<head\b[^>]*>/i, (match) => `${match}${headInject}`);
   } else if (/<html\b[^>]*>/i.test(out)) {
     out = out.replace(/<html\b[^>]*>/i, (match) => `${match}<head>${headInject}</head>`);
-  } else if (/<svg\b[^>]*>/i.test(out)) {
-    out = out.replace(/<svg\b[^>]*>/i, (match) => `${match}${headInject}`);
   } else {
     out = `${headInject}${out}`;
   }

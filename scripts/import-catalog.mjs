@@ -60,8 +60,7 @@ function normalizePath(p) {
 }
 
 const SOURCE_PRIORITY = {
-  gilla: 105,
-  stellite: 100,
+  playtab: 98,
   truffled: 95,
   basket: 88,
   doszone: 85,
@@ -69,8 +68,7 @@ const SOURCE_PRIORITY = {
 };
 
 const SOURCE_LABELS = {
-  gilla: 'LILBIG4DEVS',
-  stellite: 'dvmathcounts.com',
+  playtab: 'PlayTab',
   noah: "Noah's Tutoring",
   truffled: 'Truffled',
   basket: 'Basket / Kiwi',
@@ -163,46 +161,60 @@ async function fetchBasket() {
   return items;
 }
 
-async function fetchGilla() {
-  const res = await fetch('https://gilla-webxr.pages.dev/', { headers: { 'User-Agent': UA } });
-  if (!res.ok) throw new Error(`Gilla HTTP ${res.status}`);
-  return [
-    {
-      title: 'Gilla',
-      description: 'Gilla WebXR multiplayer ape game imported from gilla-webxr.pages.dev',
-      category: 'LILBIG4DEVS games',
-      source: 'gilla',
-      subSource: 'webxr',
-      path: '/',
-      thumb: { source: 'gilla', path: '/assets/tex/Gilla_LoadingSanta.jpg' },
-      priority: SOURCE_PRIORITY.gilla,
-      thumbPriority: 105,
-    },
-  ];
+function mapPlayTabCategory(g) {
+  const tags = Array.isArray(g.t) ? g.t.map((x) => String(x).toLowerCase()) : [];
+  if (tags.includes('horror')) return 'Horror';
+  if (tags.includes('fps')) return 'Shooter';
+  if (tags.includes('racing')) return 'Racing';
+  if (tags.includes('sports')) return 'Sports';
+  if (tags.includes('platformer') || tags.includes('runner')) return 'Platformer';
+  if (tags.includes('sandbox') || tags.includes('simulation') || tags.includes('physics')) return 'Sandbox & Sim';
+  if (tags.includes('puzzle') || tags.includes('strategy') || tags.includes('rhythm')) return 'Puzzle & Strategy';
+  if (tags.includes('rpg') || tags.includes('adventure')) return 'Adventure & RPG';
+  const inferred = inferCategory(cleanTitle(g.n || ''), '');
+  if (inferred) return inferred;
+  if (g.o === 'console' || g.pd) return 'Web Ports';
+  return 'Arcade';
 }
 
-async function fetchStellite() {
-  const res = await fetch('https://dvmathcounts.com/logo.svg', {
-    method: 'HEAD',
-    headers: { 'User-Agent': UA },
-  }).catch(() => null);
-  if (res && !res.ok && res.status !== 405) {
-    throw new Error(`Stellite HTTP ${res.status}`);
-  }
-  return [
-    {
-      title: 'Red Dead Redemption',
-      description: 'Red Dead Redemption Gexbox Webport streamed from dvmathcounts.com (requires hardware WebGPU)',
-      category: 'Shooter',
-      source: 'stellite',
-      subSource: 'webport',
-      path: '/logo.svg#CDCsxDo83AfwW0bQAtzQKEIXaNyGahptZ5ozKiJutmxJ',
-      thumb: { source: 'webport', path: '/images/rdr_cover.jpg' },
-      priority: SOURCE_PRIORITY.stellite,
-      thumbPriority: 105,
-      extraPop: 260,
-    },
-  ];
+async function fetchPlayTab() {
+  const homeRes = await fetch('https://bigpicture.playtab.fun/', { headers: { 'User-Agent': UA } });
+  if (!homeRes.ok) throw new Error(`PlayTab HTTP ${homeRes.status}`);
+  const homeHtml = await homeRes.text();
+  const dataPathMatch = homeHtml.match(/\/assets\/bpdata\/c-[a-f0-9]+\.json/);
+  const dataUrl = `https://bigpicture.playtab.fun${dataPathMatch ? dataPathMatch[0] : '/assets/bpdata/c-85fc26446f8a.json'}`;
+  const dataRes = await fetch(dataUrl, {
+    headers: { 'User-Agent': UA, Referer: 'https://bigpicture.playtab.fun/' },
+  });
+  if (!dataRes.ok) throw new Error(`PlayTab catalog HTTP ${dataRes.status}`);
+  const arr = await dataRes.json();
+  if (!Array.isArray(arr)) throw new Error('PlayTab catalog is not an array');
+
+  return arr
+    .filter((g) => g && g.s && g.n)
+    .map((g) => {
+      const title = cleanTitle(g.n);
+      const cover = [g.w, g.v, g.b].find((u) => typeof u === 'string' && /^https:\/\//i.test(u.trim()));
+      const consoleBadge = g.k ? `${String(g.k).toUpperCase()} port` : null;
+      const descParts = [
+        consoleBadge,
+        g.f && g.f !== g.n ? g.f : null,
+        'PlayTab Big Picture',
+      ].filter(Boolean);
+      const rawPop = Number(g.p || 0) * 1.1 + Number(g.gu || 0) * 3 + (g.ex ? 35 : 0);
+      return {
+        title,
+        description: descParts.join(' · '),
+        category: mapPlayTabCategory(g),
+        source: 'playtab',
+        subSource: g.k ? String(g.k) : String(g.o || 'web'),
+        path: `/play/${encodeURIComponent(String(g.s))}?bp=1`,
+        thumb: cover ? { source: 'playtab', path: cover.trim() } : null,
+        priority: SOURCE_PRIORITY.playtab,
+        thumbPriority: cover ? 95 : -1,
+        extraPop: Math.min(120, Math.max(0, Math.round(rawPop))),
+      };
+    });
 }
 
 async function fetchSoundboardSeed() {
@@ -450,11 +462,10 @@ async function fetchDosZone() {
 }
 
 async function main() {
-  console.log('Importing real game, tool, and soundboard catalogs from LILBIG4DEVS, Stellite, DOS Zone, Noah, Basket, and Truffled...');
-  const [gilla, stellite, doszone, noah, basket, truffled, sbSeed] =
+  console.log('Importing real game, tool, and soundboard catalogs from PlayTab, DOS Zone, Noah, Basket, and Truffled...');
+  const [playtab, doszone, noah, basket, truffled, sbSeed] =
     await Promise.all([
-      fetchGilla().catch((e) => { console.error('Gilla:', e.message); return []; }),
-      fetchStellite().catch((e) => { console.error('Stellite:', e.message); return []; }),
+      fetchPlayTab().catch((e) => { console.error('PlayTab:', e.message); return []; }),
       fetchDosZone().catch((e) => { console.error('DOS Zone:', e.message); return []; }),
       fetchNoah().catch((e) => { console.error('Noah:', e.message); return []; }),
       fetchBasket().catch((e) => { console.error('Basket:', e.message); return []; }),
@@ -463,12 +474,11 @@ async function main() {
     ]);
 
   console.log(
-    `Raw counts -> Gilla:${gilla.length} Stellite:${stellite.length} DOSZone:${doszone.length} Noah:${noah.length} Basket:${basket.length} Truffled:${truffled.games.length}+${truffled.tools.length}`
+    `Raw counts -> PlayTab:${playtab.length} DOSZone:${doszone.length} Noah:${noah.length} Basket:${basket.length} Truffled:${truffled.games.length}+${truffled.tools.length}`
   );
 
   const allRawGames = [
-    ...gilla,
-    ...stellite,
+    ...playtab,
     ...noah,
     ...basket,
     ...truffled.games,
@@ -570,8 +580,7 @@ async function main() {
     totalTools: tools.length,
     totalRawEntries: allRawGames.length,
     bySource: {
-      gilla: gilla.length,
-      stellite: stellite.length,
+      playtab: playtab.length,
       doszone: doszone.length,
       noah: noah.length,
       basket: basket.length,

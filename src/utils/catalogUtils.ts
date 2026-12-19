@@ -64,7 +64,6 @@ export interface CatalogFilterOptions {
 
 export const GAME_CATEGORIES = [
   'All',
-  'LILBIG4DEVS games',
   'Platformer',
   'Shooter',
   'Racing',
@@ -79,8 +78,7 @@ export const GAME_CATEGORIES = [
 
 export const SOURCE_FILTERS: { id: 'all' | SourceKey; label: string }[] = [
   { id: 'all', label: 'All Libraries' },
-  { id: 'stellite', label: 'Stellite Webports' },
-  { id: 'gilla', label: 'LILBIG4DEVS' },
+  { id: 'playtab', label: 'PlayTab' },
   { id: 'doszone', label: 'DOS Zone' },
   { id: 'noah', label: "Noah's Tutoring" },
   { id: 'basket', label: 'Basket / Kiwi' },
@@ -94,11 +92,11 @@ export function buildGameHostUrl(source: SourceKey, rawPath: string): string {
 
 export function buildThumbUrl(thumb: CatalogThumb | null): string | null {
   if (!thumb || !thumb.path) return null;
-  if (/^https?:\/\//i.test(thumb.path)) return null;
-  const clean = thumb.path.startsWith('/') ? thumb.path : `/${thumb.path}`;
-  if ((thumb.source as string) === 'webport') {
-    return clean;
+  if (/^https:\/\//i.test(thumb.path)) {
+    return `/api/thumb/playtab-ext?u=${encodeURIComponent(thumb.path)}`;
   }
+  if (/^http:\/\//i.test(thumb.path)) return null;
+  const clean = thumb.path.startsWith('/') ? thumb.path : `/${thumb.path}`;
   return `/api/thumb/${thumb.source}${clean}`;
 }
 

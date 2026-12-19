@@ -2,13 +2,20 @@ import type { Server as HttpServer } from 'node:http';
 import crypto from 'node:crypto';
 import { WebSocketServer, WebSocket } from 'ws';
 import { DevscordStore } from './devscordStore.ts';
-import { DEFAULT_ICE_SERVERS } from './gillaWsServer.ts';
 import {
   makeUserKey,
   type DevscordVoiceParticipant,
   type PresenceStatus,
 } from '../utils/devscordTypes.ts';
 import { sanitizeUsername, validateAvatarUrl } from '../utils/profileUtils.ts';
+
+export const DEFAULT_ICE_SERVERS = [
+  { urls: 'stun:stun.l.google.com:19302' },
+  { urls: 'stun:stun1.l.google.com:19302' },
+  { urls: 'stun:stun2.l.google.com:19302' },
+  { urls: 'stun:stun3.l.google.com:19302' },
+  { urls: 'stun:stun.cloudflare.com:3478' },
+];
 
 interface DevscordSession {
   sessionId: string;

@@ -3,8 +3,11 @@ import assert from 'node:assert/strict';
 import {
   resolveSafeUpstreamUrl,
   isAllowedSoundboardMediaUrl,
+  isAllowedPlayTabThumbUrl,
   extractBasketInnerSrc,
   extractDosZoneSpecialRedirect,
+  extractPlayTabInnerSrc,
+  patchPlayTabPs2Js,
   rewriteGameHtml,
 } from './htmlRewriter.ts';
 
@@ -14,9 +17,13 @@ describe('resolveSafeUpstreamUrl', () => {
     assert.ok(res);
     assert.equal(res.url, 'https://noahstutoring.academy/games/1-fde.html');
 
-    const gillaRes = resolveSafeUpstreamUrl('gilla', '/assets/tex/Gilla_LoadingSanta.jpg');
-    assert.ok(gillaRes);
-    assert.equal(gillaRes.url, 'https://gilla-webxr.pages.dev/assets/tex/Gilla_LoadingSanta.jpg');
+    const playtabRes = resolveSafeUpstreamUrl('playtab', '/play/1-date-danger?bp=1');
+    assert.ok(playtabRes);
+    assert.equal(playtabRes.url, 'https://bigpicture.playtab.fun/play/1-date-danger?bp=1');
+
+    const ps2Res = resolveSafeUpstreamUrl('playtab-ps2', '/X_RDR/?r=1');
+    assert.ok(ps2Res);
+    assert.equal(ps2Res.url, 'https://ps2.playtab.fun/X_RDR/?r=1');
   });
 
   it('preserves trailing slash for directory indexes like basket /_/19/', () => {
@@ -79,30 +86,39 @@ describe('rewriteGameHtml', () => {
     assert.ok(out.includes('data-studymath-shim="1"'));
   });
 
-  it('injects base href, CORS anonymous flag, built-in WS routing, auto-join public room, osKey digit fix, smProfile owner sync, hardened WebRTC voice, PC pointer lock, and strips cloudflareinsights beacon for gilla', () => {
-    const input = `<!doctype html><html><head><title>Gilla</title></head><body><script>window.GILLA_SERVER = 'https://gilla.endlock.net'; const LOCAL_PAGE = /^(localhost|127\\.)/.test(location.hostname); const HAS_SERVER = !!String(window.GILLA_SERVER || '').trim(); const OFFLINE_ONLY = LOCAL_PAGE && !HAS_SERVER; let SERVER = (LOCAL_PAGE && !HAS_SERVER) ? '' : String(window.GILLA_SERVER || '').trim().replace(/\\/+$/, ''); const p = { room: typeof p.room === 'string' ? p.room : '' }; function lockPointer() { } const drag = { on: false, x: 0, y: 0, moved: 0 }; renderer.domElement.addEventListener('mousedown', e => { drag.on = true; }); addEventListener('mousemove', e => { if (!drag.on) return; }); addEventListener('mouseup', e => { drag.on = false; }); function updateLookHint() { $('dot').style.display = 'none'; } function backToMenu() { playing = false; } img.src = 'assets/tex/Gilla_LoadingSanta.jpg'; function osKey(id) { const digit = /^[0-9]$/.test(id); return digit; } const TITLE_LOOK = { OWNER: ['#fff', '#000'] }; m.peers.forEach(addPeer); this.ws.onopen = () => { this.open = true; myArea = ''; if (this.wantJoin) this.hello(); }; async function startMic() { return true; } function closePeer(id) { const p = peers.get(id); if (p) { p.pc.close(); peers.delete(id); } }</script><script defer src='https://static.cloudflareinsights.com/beacon.min.js'></script></body></html>`;
-    const out = rewriteGameHtml(input, 'gilla');
-    assert.ok(out.includes('<base href="https://gilla-webxr.pages.dev/">'));
-    assert.ok(out.includes('renderer.domElement.requestPointerLock'));
-    assert.ok(out.includes('e.movementX'));
-    assert.ok(out.includes('pressAt(innerWidth / 2, innerHeight / 2)'));
-    assert.ok(out.includes('pointerlockchange'));
-    assert.ok(out.includes('exitPointerLock'));
-    assert.ok(out.includes("img.crossOrigin = 'anonymous'; img.src = 'assets/tex/Gilla_LoadingSanta.jpg'"));
-    assert.ok(out.includes('const LOCAL_PAGE = true;'));
-    assert.ok(out.includes('const HAS_SERVER = true;'));
-    assert.ok(out.includes('const OFFLINE_ONLY = false;'));
-    assert.ok(out.includes("let SERVER = '';"));
-    assert.ok(!out.includes('gilla.endlock.net'));
-    assert.ok(out.includes("room: ''"));
-    assert.ok(out.includes(`.replace(/^"+|"+$/g, '').trim()`));
-    assert.ok(out.includes("'(OWNER)': ['#60a5fa', '#2563eb']"));
-    assert.ok(out.includes("t: 'smProfile'"));
-    assert.ok(out.includes('studymath_player_profile_v1'));
-    assert.ok(out.includes('__unlockVoiceAudio'));
-    assert.ok(out.includes('pendingCandidates'));
-    assert.ok(out.includes("if (micStream) net.send({ t: 'mute', muted: micMuted });"));
-    assert.ok(!out.includes('cloudflareinsights.com'));
+  it('unwraps PlayTab /play/ inner runner URLs, validates external thumb URLs, strips ad scripts, and patches ps2 JS hostname checks', () => {
+    assert.equal(isAllowedPlayTabThumbUrl('https://images.igdb.com/igdb/image/upload/t_cover_big/co2n91.jpg'), true);
+    assert.equal(isAllowedPlayTabThumbUrl('https://127.0.0.1/test.png'), false);
+    assert.equal(isAllowedPlayTabThumbUrl('https://169.254.169.254/latest'), false);
+    assert.equal(isAllowedPlayTabThumbUrl('http://images.igdb.com/a.jpg'), false);
+
+    assert.deepEqual(
+      extractPlayTabInnerSrc('<iframe src="https://play.playtab.fun/bigpicture.html?id=653&amp;lang=en"></iframe>'),
+      { hostUrl: '/host/playtab-play/bigpicture.html?id=653&lang=en' }
+    );
+    assert.deepEqual(
+      extractPlayTabInnerSrc('<iframe src="https://ps2.playtab.fun/X_RDR/?r=202612177"></iframe>'),
+      { hostUrl: '/host/playtab-ps2/X_RDR/?r=202612177' }
+    );
+    assert.deepEqual(
+      extractPlayTabInnerSrc('<iframe src="https://v2.fiveplay.lol/game.html?mode=story"></iframe>'),
+      { hostUrl: 'https://v2.fiveplay.lol/game.html?mode=story', externalUrl: 'https://v2.fiveplay.lol/game.html?mode=story' }
+    );
+
+    const ptHtml = rewriteGameHtml(
+      '<html><head><link href="/fonts/fonts.css" rel="stylesheet"><script src="https://ads.playtab.fun/app/adframe?ad=pop"></script></head><body><script src="/pt-cloud/cloud-xbox.js"></script></body></html>',
+      'playtab-ps2'
+    );
+    assert.ok(ptHtml.includes('href="/host/playtab-ps2/fonts/fonts.css"'));
+    assert.ok(ptHtml.includes('src="/host/playtab-ps2/pt-cloud/cloud-xbox.js"'));
+    assert.ok(!ptHtml.includes('ads.playtab.fun'));
+    assert.ok(ptHtml.includes('var IS_PT=true;'));
+
+    const patchedJs = patchPlayTabPs2Js(
+      "var s=eval(UTF8ToString(ptr)); var blocked=['ps2.playtab.fun','ps2.playtab.cc'].indexOf(location.hostname)<0;"
+    );
+    assert.ok(patchedJs.includes('"ps2.playtab.fun"'));
+    assert.ok(patchedJs.includes('var blocked=false;'));
   });
 
   it('compiles standard doszone jsdos pages into standalone auto-start HTML without portal bloat', () => {
@@ -145,21 +161,5 @@ describe('rewriteGameHtml', () => {
       extractDosZoneSpecialRedirect(`<p>Perhaps you meant: <a href="/dos-theft-auto-1997">reGTA Dos</a></p>`),
       '/host/doszone/dos-theft-auto-1997'
     );
-  });
-
-  it('exports Red Dead Redemption lock styles and injects XML-safe CDATA runtime shim into stellite SVG shells', async () => {
-    const { STELLITE_RDR_HASH, STELLITE_RDR_LOCK_CSS } = await import('./htmlRewriter.ts');
-    assert.equal(STELLITE_RDR_HASH, '#CDCsxDo83AfwW0bQAtzQKEIXaNyGahptZ5ozKiJutmxJ');
-    assert.ok(STELLITE_RDR_LOCK_CSS.includes('.player>.bar{display:none!important'));
-    assert.ok(STELLITE_RDR_LOCK_CSS.includes('.player-failure .r>button.btn.ghost'));
-
-    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="100%"><script>console.log(1);</script><foreignObject><html><head></head></html></foreignObject></svg>`;
-    const out = rewriteGameHtml(svg, 'stellite');
-    assert.ok(out.startsWith('<svg xmlns="http://www.w3.org/2000/svg" width="100%"><script type="text/javascript" data-studymath-shim="1"><![CDATA['));
-    assert.ok(out.includes('var P="/host/stellite";'));
-    assert.ok(out.includes(']]></script><script>console.log(1);</script>'));
-    assert.ok(out.indexOf('data-studymath-shim') > 0);
-    assert.ok(out.indexOf('data-studymath-shim') < out.indexOf('<script>console.log(1);</script>'));
-    assert.ok(out.indexOf('data-studymath-shim') < out.indexOf('<head>'));
   });
 });

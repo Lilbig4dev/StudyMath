@@ -316,7 +316,7 @@ export default function App() {
                 </h1>
                 <p className="text-sm text-slate-400 mt-1">
                   {catalog
-                    ? `${catalog.stats.totalUniqueGames.toLocaleString()} real games imported across LILBIG4DEVS, DOS Zone, Noah's Tutoring, Basket / Kiwi, and Truffled`
+                    ? `${catalog.stats.totalUniqueGames.toLocaleString()} real games imported across PlayTab, DOS Zone, Noah's Tutoring, Basket / Kiwi, and Truffled`
                     : 'Loading imported library...'}
                 </p>
               </div>
@@ -328,7 +328,7 @@ export default function App() {
                     type="search"
                     value={search}
                     onChange={(e) => setSearch(e.target.value)}
-                    placeholder="Search games (Gilla, Slope, OvO, BitLife...)"
+                    placeholder="Search games (Red Dead Redemption, Slope, OvO, BitLife...)"
                     className="w-full h-10 pl-10 pr-9 rounded-lg bg-[#111520] border border-white/[0.09] text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-indigo-500"
                   />
                   {search && (
@@ -523,7 +523,6 @@ export default function App() {
         isFavorite={activeItem ? favoriteSet.has(activeItem.id) : false}
         onToggleFavorite={handleToggleFavorite}
         onClose={() => setActiveItem(null)}
-        profile={profile}
       />
 
       <ProfileModal

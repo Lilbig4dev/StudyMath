@@ -839,6 +839,7 @@ export const BrowserSection: React.FC = () => {
                 }}
                 allow="fullscreen *; autoplay *; gamepad *; pointer-lock *; clipboard-read *; clipboard-write *; accelerometer *; gyroscope *; magnetometer *; camera *; microphone *; payment *; midi *; encrypted-media *; picture-in-picture *; display-capture *"
                 referrerPolicy="no-referrer"
+                {...({ credentialless: '' } as Record<string, string>)}
                 className={`w-full h-full border-0 bg-black ${isVisible ? 'block' : 'hidden'}`}
               />
             );

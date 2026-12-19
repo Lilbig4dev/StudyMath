@@ -9,13 +9,15 @@ import { fileURLToPath } from 'node:url';
 import {
   resolveSafeUpstreamUrl,
   isAllowedSoundboardMediaUrl,
+  isAllowedPlayTabThumbUrl,
   extractBasketInnerSrc,
   extractDosZoneSpecialRedirect,
+  extractPlayTabInnerSrc,
+  patchPlayTabPs2Js,
   rewriteGameHtml,
   isValidSource,
   type GameSourceId,
 } from './src/utils/htmlRewriter.ts';
-import { attachGillaWebSocketServer } from './src/server/gillaWsServer.ts';
 import { attachDevscordWebSocketServer } from './src/server/devscordWsServer.ts';
 import { buildEmuPlayerHtml } from './src/server/emuPlayerHtml.ts';
 import { isAllowedVideoUrl, parseVideoLink } from './src/utils/videoLinkParser.ts';
@@ -234,27 +236,6 @@ async function warmDosZoneEngine() {
   );
 }
 
-const GILLA_HTML_TTL_MS = 10 * 60 * 1000;
-let gillaHtmlCache: { html: string; expiresAt: number } | null = null;
-
-async function warmGillaHtml() {
-  const target = resolveSafeUpstreamUrl('gilla', '/');
-  if (!target) return;
-  const res = await fetch(target.url, {
-    headers: upstreamHeaders('gilla'),
-    redirect: 'follow',
-    signal: AbortSignal.timeout(15000),
-  });
-  if (!res.ok) return;
-  const html = await res.text();
-  if (html.length > 1000) {
-    gillaHtmlCache = {
-      html: rewriteGameHtml(html, 'gilla'),
-      expiresAt: Date.now() + GILLA_HTML_TTL_MS,
-    };
-  }
-}
-
 function upstreamHeaders(source: GameSourceId, reqHeaders?: express.Request['headers']): Record<string, string> {
   const headers: Record<string, string> = {
     'User-Agent': UA,
@@ -271,6 +252,16 @@ function upstreamHeaders(source: GameSourceId, reqHeaders?: express.Request['hea
   ) {
     headers.Origin = 'https://dos.zone';
     headers.Referer = 'https://dos.zone/';
+  }
+  if (source === 'playtab') {
+    headers.Origin = 'https://bigpicture.playtab.fun';
+    headers.Referer = 'https://bigpicture.playtab.fun/';
+  } else if (source === 'playtab-play') {
+    headers.Origin = 'https://play.playtab.fun';
+    headers.Referer = 'https://play.playtab.fun/';
+  } else if (source === 'playtab-ps2') {
+    headers.Origin = 'https://ps2.playtab.fun';
+    headers.Referer = 'https://ps2.playtab.fun/';
   }
   if (reqHeaders?.range && typeof reqHeaders.range === 'string') {
     headers.Range = reqHeaders.range;
@@ -304,13 +295,23 @@ async function startServer() {
   const app = express();
   app.disable('x-powered-by');
   app.set('trust proxy', 1);
-  app.use((_req, res, next) => {
-    res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
-    res.setHeader('Cross-Origin-Embedder-Policy', 'credentialless');
+  app.use((req, res, next) => {
+    const p = req.path || '/';
+    // Enable crossOriginIsolated across the app shell and all same-origin proxied frames
+    if (
+      p === '/' ||
+      p === '/index.html' ||
+      p.startsWith('/host/') ||
+      p === '/emu-player' ||
+      p.startsWith('/api/thumb/')
+    ) {
+      res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
+      res.setHeader('Cross-Origin-Embedder-Policy', 'credentialless');
+      res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+    }
     next();
   });
   const httpServer = http.createServer(app);
-  const gillaWs = attachGillaWebSocketServer(httpServer);
   const devscordWs = attachDevscordWebSocketServer(httpServer);
 
   // Warm/restore catalog files and js-dos v8 engine assets automatically on startup
@@ -319,9 +320,6 @@ async function startServer() {
   });
   void warmDosZoneEngine().catch(() => {
     // Non-fatal: assets still cache lazily on first game launch
-  });
-  void warmGillaHtml().catch(() => {
-    // Non-fatal: Gilla HTML caches on first open if offline at boot
   });
 
   app.get('/data/:file(catalog\\.json|soundboard-seed\\.json)', async (req, res) => {
@@ -348,101 +346,9 @@ async function startServer() {
   app.get('/api/status', (_req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     res.json({
-      ...gillaWs.getStatus(),
+      ok: true,
       devscordOnline: devscordWs.getOnlineCount(),
     });
-  });
-
-  // ---------------------------------------------------------------------------
-  // LOCAL WEBPORT ASSET LOADER: /host/webport/* & /api/thumb/webport/*
-  // ---------------------------------------------------------------------------
-  app.get('/host/webport/*', (req, res) => {
-    const rawRest = req.originalUrl.slice('/host/webport'.length) || '/';
-    const safeRel = path.normalize(rawRest).replace(/^(\.\.[\/\\])+/, '');
-    const absPath = path.join(__dirname, 'public', safeRel);
-    if (!absPath.startsWith(path.join(__dirname, 'public'))) {
-      res.status(403).end();
-      return;
-    }
-    if (fs.existsSync(absPath)) {
-      res.sendFile(absPath);
-    } else {
-      res.status(404).send('Webport game file not found');
-    }
-  });
-
-  app.get('/api/thumb/webport/*', (req, res) => {
-    const rawRest = req.originalUrl.slice('/api/thumb/webport'.length) || '/';
-    const safeRel = path.normalize(rawRest).replace(/^(\.\.[\/\\])+/, '');
-    const absPath = path.join(__dirname, 'public', safeRel);
-    if (!absPath.startsWith(path.join(__dirname, 'public'))) {
-      res.status(403).end();
-      return;
-    }
-    if (fs.existsSync(absPath)) {
-      res.sendFile(absPath);
-    } else {
-      res.status(404).end();
-    }
-  });
-
-  // ---------------------------------------------------------------------------
-  // STELLITE ROOT ASSET PROXY: /5xd63rmqt9220uq.json, *.bin, *.wasm, /assets/*
-  // ---------------------------------------------------------------------------
-  app.use(async (req, res, next) => {
-    const p = req.path;
-    const isStelliteJson =
-      /^\/[a-z0-9_-]{8,30}\.json$/i.test(p) &&
-      !p.startsWith('/data/') &&
-      !p.startsWith('/api/');
-    const isStelliteJs = /^\/[a-z0-9_-]{8,30}\.js$/i.test(p);
-    const isStelliteRootAsset =
-      p.endsWith('.bin') ||
-      p.endsWith('.wasm') ||
-      isStelliteJson ||
-      (p.startsWith('/assets/') && !p.startsWith('/assets/aistudio')) ||
-      isStelliteJs ||
-      /^\/[a-f0-9]{40,}(?:\/.*)?$/i.test(p);
-    if (isStelliteRootAsset) {
-      const target = resolveSafeUpstreamUrl('stellite', req.originalUrl);
-      if (target) {
-        try {
-          const upstream = await fetch(target.url, {
-            headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36' },
-            signal: AbortSignal.timeout(20000),
-          });
-          if (upstream.ok || upstream.status === 206) {
-            res.status(upstream.status);
-            const ct = upstream.headers.get('content-type');
-            if (ct) res.setHeader('Content-Type', ct);
-            if (isStelliteJson || isStelliteJs) {
-              res.setHeader('Cache-Control', 'private, no-store');
-            }
-            upstream.headers.forEach((value, key) => {
-              const lower = key.toLowerCase();
-              if (lower.startsWith('x-') && lower !== 'x-frame-options') {
-                res.setHeader(key, value);
-              }
-            });
-            res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
-            res.setHeader('Cross-Origin-Embedder-Policy', 'credentialless');
-            res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
-            const swAllowed = upstream.headers.get('service-worker-allowed');
-            if (swAllowed) res.setHeader('Service-Worker-Allowed', swAllowed);
-            if (upstream.body) {
-              Readable.fromWeb(upstream.body as unknown as WebReadableStream<Uint8Array>).pipe(res);
-              return;
-            }
-            const buf = Buffer.from(await upstream.arrayBuffer());
-            res.send(buf);
-            return;
-          }
-        } catch {
-          // fall through
-        }
-      }
-    }
-    next();
   });
 
   // ---------------------------------------------------------------------------
@@ -474,15 +380,7 @@ async function startServer() {
 
     const hasRangeHeader = typeof req.headers.range === 'string';
     if (req.method === 'GET' && !hasRangeHeader) {
-      if (target.source === 'gilla' && (target.cleanPath === '/' || target.cleanPath === '/index.html')) {
-        if (gillaHtmlCache && Date.now() < gillaHtmlCache.expiresAt) {
-          res.status(200);
-          res.setHeader('Content-Type', 'text/html; charset=utf-8');
-          res.setHeader('Cache-Control', 'public, max-age=300');
-          res.send(gillaHtmlCache.html);
-          return;
-        }
-      } else if (target.source === 'doszone') {
+      if (target.source === 'doszone') {
         const cachedPage = getCachedDosZonePage(target.cleanPath);
         if (cachedPage?.redirect) {
           res.redirect(302, cachedPage.redirect);
@@ -526,12 +424,58 @@ async function startServer() {
     const connectAbort = new AbortController();
     const connectTimer = setTimeout(() => connectAbort.abort(), 20000);
     try {
-      const upstream = await fetch(target.url, {
-        method: req.method === 'HEAD' ? 'HEAD' : 'GET',
-        headers: upstreamHeaders(target.source, req.headers),
-        redirect: 'follow',
-        signal: connectAbort.signal,
-      });
+      let upstream: Response;
+      if (target.source === 'playtab' && req.method === 'GET') {
+        let currentUrl = target.url;
+        let manualRes: Response | null = null;
+        for (let hop = 0; hop < 4; hop++) {
+          manualRes = await fetch(currentUrl, {
+            method: 'GET',
+            headers: upstreamHeaders('playtab', req.headers),
+            redirect: 'manual',
+            signal: connectAbort.signal,
+          });
+          if (manualRes.status >= 300 && manualRes.status < 400) {
+            const loc = manualRes.headers.get('location');
+            if (!loc) break;
+            const resolved = new URL(loc, currentUrl);
+            if (resolved.origin === 'https://play.playtab.fun') {
+              clearTimeout(connectTimer);
+              res.redirect(302, `/host/playtab-play${resolved.pathname}${resolved.search}`);
+              return;
+            }
+            if (resolved.origin === 'https://ps2.playtab.fun') {
+              clearTimeout(connectTimer);
+              res.redirect(302, `/host/playtab-ps2${resolved.pathname}${resolved.search}`);
+              return;
+            }
+            if (resolved.origin === 'https://bigpicture.playtab.fun') {
+              currentUrl = resolved.toString();
+              continue;
+            }
+            if (resolved.protocol === 'https:') {
+              clearTimeout(connectTimer);
+              const safeExt = resolved.toString().replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
+              res.status(200);
+              res.setHeader('Content-Type', 'text/html; charset=utf-8');
+              res.setHeader('Cache-Control', 'public, max-age=300');
+              res.send(
+                `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>PlayTab Game</title><style>html,body{margin:0;padding:0;width:100%;height:100%;background:#090b10;color:#e2e8f0;font-family:system-ui,-apple-system,sans-serif;overflow:hidden}.bar{height:38px;padding:0 12px;background:#0d111a;border-bottom:1px solid rgba(255,255,255,0.08);display:flex;align-items:center;justify-content:space-between;font-size:12px}.btn{background:#4f46e5;color:#fff;text-decoration:none;padding:5px 10px;border-radius:6px;font-weight:600;font-size:11px}iframe{width:100%;height:calc(100% - 38px);border:0;display:block;background:#000}</style></head><body><div class="bar"><span>Hosted externally by PlayTab partner</span><a class="btn" href="${safeExt}" target="_blank" rel="noopener noreferrer">Open in New Tab</a></div><iframe credentialless src="${safeExt}" allow="fullscreen; autoplay; gamepad; clipboard-read; clipboard-write" referrerpolicy="strict-origin-when-cross-origin"></iframe></body></html>`
+              );
+              return;
+            }
+          }
+          break;
+        }
+        upstream = manualRes!;
+      } else {
+        upstream = await fetch(target.url, {
+          method: req.method === 'HEAD' ? 'HEAD' : 'GET',
+          headers: upstreamHeaders(target.source, req.headers),
+          redirect: 'follow',
+          signal: connectAbort.signal,
+        });
+      }
       clearTimeout(connectTimer);
 
       if (!upstream.ok && upstream.status !== 206) {
@@ -561,16 +505,13 @@ async function startServer() {
       }
 
       const rawContentType = upstream.headers.get('content-type') || 'application/octet-stream';
-      const isStelliteSvgShell =
-        target.source === 'stellite' && target.cleanPath.toLowerCase().endsWith('.svg');
       const isHtml =
-        !isStelliteSvgShell &&
-        (rawContentType.toLowerCase().includes('text/html') ||
-          target.cleanPath.endsWith('.html') ||
-          target.cleanPath.endsWith('/'));
+        rawContentType.toLowerCase().includes('text/html') ||
+        target.cleanPath.endsWith('.html') ||
+        target.cleanPath.endsWith('/');
 
       if (isHtml) {
-        const html = await upstream.text();
+        let html = await upstream.text();
 
         // Automatically unwrap Basket/Kiwi ad/navbar shell to the raw /storage/*.html game
         if (target.source === 'basket' && !target.cleanPath.startsWith('/storage/')) {
@@ -578,6 +519,18 @@ async function startServer() {
           if (inner) {
             res.redirect(302, `/host/basket${inner}`);
             return;
+          }
+        }
+
+        // Automatically unwrap PlayTab /play/<slug>?bp=1 wrapper pages directly to proxied runners
+        if (target.source === 'playtab') {
+          const inner = extractPlayTabInnerSrc(html);
+          if (inner) {
+            if (!inner.externalUrl) {
+              res.redirect(302, inner.hostUrl);
+              return;
+            }
+            html = html.replace(/<iframe\b(?![^>]*\bcredentialless\b)/gi, '<iframe credentialless');
           }
         }
 
@@ -607,16 +560,14 @@ async function startServer() {
         }
 
         const isIsolatedWasmTool =
+          target.source === 'playtab-ps2' ||
           (target.source === 'truffled' &&
             /^\/tools\/(playjs|dolphin|axa|eden|vita3k)\//i.test(target.cleanPath)) ||
-          (target.source === 'doszone' && /^\/(vcmi|vcsky)\//i.test(target.cleanPath)) ||
-          target.source === 'stellite';
+          (target.source === 'doszone' && /^\/(vcmi|vcsky)\//i.test(target.cleanPath));
 
         const rewritten = rewriteGameHtml(html, target.source);
         if (target.source === 'doszone') {
           setCachedDosZonePage(target.cleanPath, { html: rewritten });
-        } else if (target.source === 'gilla' && (target.cleanPath === '/' || target.cleanPath === '/index.html')) {
-          gillaHtmlCache = { html: rewritten, expiresAt: Date.now() + GILLA_HTML_TTL_MS };
         }
         res.status(200);
         res.setHeader('Content-Type', 'text/html; charset=utf-8');
@@ -624,6 +575,7 @@ async function startServer() {
         if (isIsolatedWasmTool) {
           res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
           res.setHeader('Cross-Origin-Embedder-Policy', 'credentialless');
+          res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
         }
         res.send(rewritten);
         return;
@@ -631,10 +583,10 @@ async function startServer() {
 
       // Binary / JS / CSS / WASM / .swf / .data / .pck / .jsdos / media passthrough
       const isIsolatedWasmAsset =
+        target.source === 'playtab-ps2' ||
         (target.source === 'truffled' &&
           /^\/tools\/(playjs|dolphin|axa|eden|vita3k)\//i.test(target.cleanPath)) ||
-        (target.source === 'doszone' && /^\/(vcmi|vcsky)\//i.test(target.cleanPath)) ||
-        target.source === 'stellite';
+        (target.source === 'doszone' && /^\/(vcmi|vcsky)\//i.test(target.cleanPath));
       const resolvedCt = resolveBinaryContentType(target.source, target.cleanPath, rawContentType);
       const upstreamEncoding = upstream.headers.get('content-encoding');
       const rawLength = Number(upstream.headers.get('content-length') || '0');
@@ -650,34 +602,24 @@ async function startServer() {
         !hasRangeHeader &&
         rawLength > 0 &&
         rawLength <= DOSZONE_BUNDLE_MAX_ITEM_BYTES;
+      const isPatchedPlayTabJs =
+        target.source === 'playtab-ps2' &&
+        upstream.status === 200 &&
+        !hasRangeHeader &&
+        resolvedCt.includes('javascript');
 
-      const isStelliteDynamic =
-        target.source === 'stellite' &&
-        (isStelliteSvgShell || /\.(?:js|json)(?:$|\?)/i.test(target.cleanPath));
       res.status(upstream.status);
       res.setHeader('Content-Type', resolvedCt);
       res.setHeader(
         'Cache-Control',
-        isStelliteDynamic
-          ? 'private, no-store'
-          : target.source.startsWith('doszone-')
-            ? 'public, max-age=86400'
-            : 'public, max-age=3600'
+        target.source.startsWith('doszone-') ? 'public, max-age=86400' : 'public, max-age=3600'
       );
+      if (isIsolatedWasmAsset || target.source === 'playtab-play') {
+        res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+      }
       if (isIsolatedWasmAsset) {
         res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
         res.setHeader('Cross-Origin-Embedder-Policy', 'credentialless');
-        res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
-        const swAllowed = upstream.headers.get('service-worker-allowed');
-        if (swAllowed) res.setHeader('Service-Worker-Allowed', swAllowed);
-      }
-      if (target.source === 'stellite') {
-        upstream.headers.forEach((value, key) => {
-          const lower = key.toLowerCase();
-          if (lower.startsWith('x-') && lower !== 'x-frame-options') {
-            res.setHeader(key, value);
-          }
-        });
       }
       const contentRange = upstream.headers.get('content-range');
       if (contentRange) res.setHeader('Content-Range', contentRange);
@@ -685,6 +627,14 @@ async function startServer() {
       if (acceptRanges) res.setHeader('Accept-Ranges', acceptRanges);
       const downloadUrl = upstream.headers.get('x-download-url');
       if (downloadUrl) res.setHeader('X-Download-URL', downloadUrl);
+
+      if (isPatchedPlayTabJs) {
+        const jsText = patchPlayTabPs2Js(await upstream.text());
+        const jsBuf = Buffer.from(jsText, 'utf8');
+        res.setHeader('Content-Length', String(jsBuf.byteLength));
+        res.send(jsBuf);
+        return;
+      }
 
       if (isEngineAsset || isCacheableBundle) {
         const buf = Buffer.from(await upstream.arrayBuffer());
@@ -698,20 +648,6 @@ async function startServer() {
         return;
       }
 
-      if (target.source === 'stellite' && target.cleanPath.split('?')[0].endsWith('.js')) {
-        const jsText = await upstream.text();
-        const idPat = '(?:[A-Za-z0-9_$]|\\\\u\\{[0-9a-fA-F]+\\}|\\\\u[0-9a-fA-F]{4})+';
-        const revWord =
-          '(?:\\\\u\\{72\\}|\\\\u0072|r)(?:\\\\u\\{65\\}|\\\\u0065|e)(?:\\\\u\\{76\\}|\\\\u0076|v)(?:\\\\u\\{69\\}|\\\\u0069|i)(?:\\\\u\\{73\\}|\\\\u0073|s)(?:\\\\u\\{69\\}|\\\\u0069|i)(?:\\\\u\\{6f\\}|\\\\u006f|o)(?:\\\\u\\{6e\\}|\\\\u006e|n)';
-        const revCheckRe = new RegExp(
-          `await\\s+${idPat}\\(${idPat}\\)\\s*!==\\s*${idPat}\\.${revWord}`,
-          'g'
-        );
-        const patched = jsText.replace(revCheckRe, 'false');
-        res.setHeader('Content-Length', String(Buffer.byteLength(patched, 'utf8')));
-        res.send(patched);
-        return;
-      }
       // Only pass upstream Content-Length when upstream was NOT compressed (fetch auto-decompresses br/gzip)
       if (rawLength > 0 && !upstreamEncoding) {
         res.setHeader('Content-Length', String(rawLength));
@@ -754,8 +690,59 @@ async function startServer() {
   });
 
   // ---------------------------------------------------------------------------
-  // 2. GAME COVER THUMBNAILS: /api/thumb/:source/*
+  // 2. GAME COVER THUMBNAILS: /api/thumb/playtab-ext & /api/thumb/:source/*
   // ---------------------------------------------------------------------------
+  app.get('/api/thumb/playtab-ext', async (req, res) => {
+    const rawUrl = String(req.query.u || '').trim();
+    if (!isAllowedPlayTabThumbUrl(rawUrl)) {
+      res.status(400).end();
+      return;
+    }
+
+    const cacheKey = `ptthumb:${rawUrl}`;
+    const cached = getCachedImage(cacheKey);
+    if (cached) {
+      res.setHeader('Content-Type', cached.contentType);
+      res.setHeader('Cache-Control', 'public, max-age=86400');
+      res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+      res.send(cached.buf);
+      return;
+    }
+
+    try {
+      const parsed = new URL(rawUrl);
+      const reqHeaders: Record<string, string> = {
+        'User-Agent': UA,
+        Accept: 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8',
+      };
+      if (parsed.hostname.endsWith('.playtab.fun')) {
+        reqHeaders.Referer = 'https://bigpicture.playtab.fun/';
+      }
+      const upstream = await fetch(rawUrl, {
+        headers: reqHeaders,
+        redirect: 'follow',
+        signal: AbortSignal.timeout(10000),
+      });
+      if (!upstream.ok) {
+        res.status(upstream.status).end();
+        return;
+      }
+      const contentType = upstream.headers.get('content-type') || 'image/jpeg';
+      if (!contentType.startsWith('image/') && !contentType.includes('octet-stream')) {
+        res.status(415).end();
+        return;
+      }
+      const buf = Buffer.from(await upstream.arrayBuffer());
+      setCachedImage(cacheKey, buf, contentType);
+      res.setHeader('Content-Type', contentType);
+      res.setHeader('Cache-Control', 'public, max-age=86400');
+      res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+      res.send(buf);
+    } catch {
+      res.status(502).end();
+    }
+  });
+
   app.get('/api/thumb/:source/*', async (req, res) => {
     const sourceParam = String(req.params.source || '');
     const rawRest = req.originalUrl.slice(`/api/thumb/${sourceParam}`.length) || '/';
@@ -771,6 +758,7 @@ async function startServer() {
     if (cached) {
       res.setHeader('Content-Type', cached.contentType);
       res.setHeader('Cache-Control', 'public, max-age=86400');
+      res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
       res.send(cached.buf);
       return;
     }

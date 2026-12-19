@@ -53,6 +53,11 @@ describe('catalogUtils', () => {
   it('builds safe internal host and thumb URLs', () => {
     assert.equal(buildGameHostUrl('noah', 'games/ovo.html'), '/host/noah/games/ovo.html');
     assert.equal(buildThumbUrl({ source: 'basket', path: '/images/a.png' }), '/api/thumb/basket/images/a.png');
+    assert.equal(
+      buildThumbUrl({ source: 'playtab', path: 'https://images.igdb.com/igdb/image/upload/t_cover_big/co2n91.jpg' }),
+      '/api/thumb/playtab-ext?u=https%3A%2F%2Fimages.igdb.com%2Figdb%2Fimage%2Fupload%2Ft_cover_big%2Fco2n91.jpg'
+    );
+    assert.equal(buildThumbUrl({ source: 'playtab', path: 'http://insecure.example/a.png' }), null);
     assert.equal(buildThumbUrl(null), null);
   });
 
