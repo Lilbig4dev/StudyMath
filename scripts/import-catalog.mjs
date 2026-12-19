@@ -61,6 +61,7 @@ function normalizePath(p) {
 
 const SOURCE_PRIORITY = {
   gilla: 105,
+  stellite: 100,
   truffled: 95,
   basket: 88,
   doszone: 85,
@@ -69,6 +70,7 @@ const SOURCE_PRIORITY = {
 
 const SOURCE_LABELS = {
   gilla: 'LILBIG4DEVS',
+  stellite: 'dvmathcounts.com',
   noah: "Noah's Tutoring",
   truffled: 'Truffled',
   basket: 'Basket / Kiwi',
@@ -162,12 +164,12 @@ async function fetchBasket() {
 }
 
 async function fetchGilla() {
-  const res = await fetch('https://gillawebxr.pages.dev/', { headers: { 'User-Agent': UA } });
+  const res = await fetch('https://gilla-webxr.pages.dev/', { headers: { 'User-Agent': UA } });
   if (!res.ok) throw new Error(`Gilla HTTP ${res.status}`);
   return [
     {
       title: 'Gilla',
-      description: 'Gilla WebXR multiplayer ape game imported from gillawebxr.pages.dev',
+      description: 'Gilla WebXR multiplayer ape game imported from gilla-webxr.pages.dev',
       category: 'LILBIG4DEVS games',
       source: 'gilla',
       subSource: 'webxr',
@@ -175,6 +177,30 @@ async function fetchGilla() {
       thumb: { source: 'gilla', path: '/assets/tex/Gilla_LoadingSanta.jpg' },
       priority: SOURCE_PRIORITY.gilla,
       thumbPriority: 105,
+    },
+  ];
+}
+
+async function fetchStellite() {
+  const res = await fetch('https://dvmathcounts.com/logo.svg', {
+    method: 'HEAD',
+    headers: { 'User-Agent': UA },
+  }).catch(() => null);
+  if (res && !res.ok && res.status !== 405) {
+    throw new Error(`Stellite HTTP ${res.status}`);
+  }
+  return [
+    {
+      title: 'Red Dead Redemption',
+      description: 'Red Dead Redemption Gexbox Webport streamed from dvmathcounts.com (requires hardware WebGPU)',
+      category: 'Shooter',
+      source: 'stellite',
+      subSource: 'webport',
+      path: '/logo.svg#CDCsxDo83AfwW0bQAtzQKEIXaNyGahptZ5ozKiJutmxJ',
+      thumb: { source: 'webport', path: '/images/rdr_cover.jpg' },
+      priority: SOURCE_PRIORITY.stellite,
+      thumbPriority: 105,
+      extraPop: 260,
     },
   ];
 }
@@ -424,10 +450,11 @@ async function fetchDosZone() {
 }
 
 async function main() {
-  console.log('Importing real game, tool, and soundboard catalogs from LILBIG4DEVS, DOS Zone, Noah, Basket, and Truffled...');
-  const [gilla, doszone, noah, basket, truffled, sbSeed] =
+  console.log('Importing real game, tool, and soundboard catalogs from LILBIG4DEVS, Stellite, DOS Zone, Noah, Basket, and Truffled...');
+  const [gilla, stellite, doszone, noah, basket, truffled, sbSeed] =
     await Promise.all([
       fetchGilla().catch((e) => { console.error('Gilla:', e.message); return []; }),
+      fetchStellite().catch((e) => { console.error('Stellite:', e.message); return []; }),
       fetchDosZone().catch((e) => { console.error('DOS Zone:', e.message); return []; }),
       fetchNoah().catch((e) => { console.error('Noah:', e.message); return []; }),
       fetchBasket().catch((e) => { console.error('Basket:', e.message); return []; }),
@@ -436,11 +463,12 @@ async function main() {
     ]);
 
   console.log(
-    `Raw counts -> Gilla:${gilla.length} DOSZone:${doszone.length} Noah:${noah.length} Basket:${basket.length} Truffled:${truffled.games.length}+${truffled.tools.length}`
+    `Raw counts -> Gilla:${gilla.length} Stellite:${stellite.length} DOSZone:${doszone.length} Noah:${noah.length} Basket:${basket.length} Truffled:${truffled.games.length}+${truffled.tools.length}`
   );
 
   const allRawGames = [
     ...gilla,
+    ...stellite,
     ...noah,
     ...basket,
     ...truffled.games,
@@ -543,6 +571,7 @@ async function main() {
     totalRawEntries: allRawGames.length,
     bySource: {
       gilla: gilla.length,
+      stellite: stellite.length,
       doszone: doszone.length,
       noah: noah.length,
       basket: basket.length,

@@ -16,7 +16,7 @@ describe('resolveSafeUpstreamUrl', () => {
 
     const gillaRes = resolveSafeUpstreamUrl('gilla', '/assets/tex/Gilla_LoadingSanta.jpg');
     assert.ok(gillaRes);
-    assert.equal(gillaRes.url, 'https://gillawebxr.pages.dev/assets/tex/Gilla_LoadingSanta.jpg');
+    assert.equal(gillaRes.url, 'https://gilla-webxr.pages.dev/assets/tex/Gilla_LoadingSanta.jpg');
   });
 
   it('preserves trailing slash for directory indexes like basket /_/19/', () => {
@@ -80,9 +80,9 @@ describe('rewriteGameHtml', () => {
   });
 
   it('injects base href, CORS anonymous flag, built-in WS routing, auto-join public room, osKey digit fix, smProfile owner sync, hardened WebRTC voice, PC pointer lock, and strips cloudflareinsights beacon for gilla', () => {
-    const input = `<!doctype html><html><head><title>Gilla</title></head><body><script>const LOCAL_PAGE = /^(localhost|127\\.)/.test(location.hostname); const p = { room: typeof p.room === 'string' ? p.room : '' }; function lockPointer() { } const drag = { on: false, x: 0, y: 0, moved: 0 }; renderer.domElement.addEventListener('mousedown', e => { drag.on = true; }); addEventListener('mousemove', e => { if (!drag.on) return; }); addEventListener('mouseup', e => { drag.on = false; }); function updateLookHint() { $('dot').style.display = 'none'; } function backToMenu() { playing = false; } img.src = 'assets/tex/Gilla_LoadingSanta.jpg'; function osKey(id) { const digit = /^[0-9]$/.test(id); return digit; } const TITLE_LOOK = { OWNER: ['#fff', '#000'] }; m.peers.forEach(addPeer); this.ws.onopen = () => { this.open = true; myArea = ''; if (this.wantJoin) this.hello(); }; async function startMic() { return true; } function closePeer(id) { const p = peers.get(id); if (p) { p.pc.close(); peers.delete(id); } }</script><script defer src='https://static.cloudflareinsights.com/beacon.min.js'></script></body></html>`;
+    const input = `<!doctype html><html><head><title>Gilla</title></head><body><script>window.GILLA_SERVER = 'https://gilla.endlock.net'; const LOCAL_PAGE = /^(localhost|127\\.)/.test(location.hostname); const HAS_SERVER = !!String(window.GILLA_SERVER || '').trim(); const OFFLINE_ONLY = LOCAL_PAGE && !HAS_SERVER; let SERVER = (LOCAL_PAGE && !HAS_SERVER) ? '' : String(window.GILLA_SERVER || '').trim().replace(/\\/+$/, ''); const p = { room: typeof p.room === 'string' ? p.room : '' }; function lockPointer() { } const drag = { on: false, x: 0, y: 0, moved: 0 }; renderer.domElement.addEventListener('mousedown', e => { drag.on = true; }); addEventListener('mousemove', e => { if (!drag.on) return; }); addEventListener('mouseup', e => { drag.on = false; }); function updateLookHint() { $('dot').style.display = 'none'; } function backToMenu() { playing = false; } img.src = 'assets/tex/Gilla_LoadingSanta.jpg'; function osKey(id) { const digit = /^[0-9]$/.test(id); return digit; } const TITLE_LOOK = { OWNER: ['#fff', '#000'] }; m.peers.forEach(addPeer); this.ws.onopen = () => { this.open = true; myArea = ''; if (this.wantJoin) this.hello(); }; async function startMic() { return true; } function closePeer(id) { const p = peers.get(id); if (p) { p.pc.close(); peers.delete(id); } }</script><script defer src='https://static.cloudflareinsights.com/beacon.min.js'></script></body></html>`;
     const out = rewriteGameHtml(input, 'gilla');
-    assert.ok(out.includes('<base href="https://gillawebxr.pages.dev/">'));
+    assert.ok(out.includes('<base href="https://gilla-webxr.pages.dev/">'));
     assert.ok(out.includes('renderer.domElement.requestPointerLock'));
     assert.ok(out.includes('e.movementX'));
     assert.ok(out.includes('pressAt(innerWidth / 2, innerHeight / 2)'));
@@ -90,6 +90,10 @@ describe('rewriteGameHtml', () => {
     assert.ok(out.includes('exitPointerLock'));
     assert.ok(out.includes("img.crossOrigin = 'anonymous'; img.src = 'assets/tex/Gilla_LoadingSanta.jpg'"));
     assert.ok(out.includes('const LOCAL_PAGE = true;'));
+    assert.ok(out.includes('const HAS_SERVER = true;'));
+    assert.ok(out.includes('const OFFLINE_ONLY = false;'));
+    assert.ok(out.includes("let SERVER = '';"));
+    assert.ok(!out.includes('gilla.endlock.net'));
     assert.ok(out.includes("room: ''"));
     assert.ok(out.includes(`.replace(/^"+|"+$/g, '').trim()`));
     assert.ok(out.includes("'(OWNER)': ['#60a5fa', '#2563eb']"));
@@ -141,5 +145,21 @@ describe('rewriteGameHtml', () => {
       extractDosZoneSpecialRedirect(`<p>Perhaps you meant: <a href="/dos-theft-auto-1997">reGTA Dos</a></p>`),
       '/host/doszone/dos-theft-auto-1997'
     );
+  });
+
+  it('exports Red Dead Redemption lock styles and injects XML-safe CDATA runtime shim into stellite SVG shells', async () => {
+    const { STELLITE_RDR_HASH, STELLITE_RDR_LOCK_CSS } = await import('./htmlRewriter.ts');
+    assert.equal(STELLITE_RDR_HASH, '#CDCsxDo83AfwW0bQAtzQKEIXaNyGahptZ5ozKiJutmxJ');
+    assert.ok(STELLITE_RDR_LOCK_CSS.includes('.player>.bar{display:none!important'));
+    assert.ok(STELLITE_RDR_LOCK_CSS.includes('.player-failure .r>button.btn.ghost'));
+
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="100%"><script>console.log(1);</script><foreignObject><html><head></head></html></foreignObject></svg>`;
+    const out = rewriteGameHtml(svg, 'stellite');
+    assert.ok(out.startsWith('<svg xmlns="http://www.w3.org/2000/svg" width="100%"><script type="text/javascript" data-studymath-shim="1"><![CDATA['));
+    assert.ok(out.includes('var P="/host/stellite";'));
+    assert.ok(out.includes(']]></script><script>console.log(1);</script>'));
+    assert.ok(out.indexOf('data-studymath-shim') > 0);
+    assert.ok(out.indexOf('data-studymath-shim') < out.indexOf('<script>console.log(1);</script>'));
+    assert.ok(out.indexOf('data-studymath-shim') < out.indexOf('<head>'));
   });
 });

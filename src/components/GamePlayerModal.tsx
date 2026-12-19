@@ -11,6 +11,7 @@ import {
 import { buildGameHostUrl, type CatalogItem, type SourceKey } from '../utils/catalogUtils';
 import { openAboutBlankCloak } from '../utils/cloakManager';
 import type { PlayerProfile } from '../utils/profileUtils';
+import { STELLITE_RDR_HASH, STELLITE_RDR_LOCK_CSS } from '../utils/htmlRewriter';
 
 interface GamePlayerModalProps {
   item: CatalogItem | null;
@@ -89,6 +90,187 @@ export const GamePlayerModal: React.FC<GamePlayerModalProps> = ({
     }
   }, [item, sourceIndex, profile?.username]);
 
+  // For Stellite (Red Dead Redemption), keep logo.svg bytes unmodified so its boot
+  // integrity check and ServiceWorker registration succeed cleanly, then enforce
+  // Red-Dead-only UI locks & /host/stellite iframe/fetch routing from the same-origin parent.
+  useEffect(() => {
+    if (!item) return;
+    const currentSource = item.sources[sourceIndex] || item.sources[0];
+    if (currentSource?.s !== 'stellite') return;
+
+    let cancelled = false;
+    let observer: MutationObserver | null = null;
+    let attachedWin: (Window & typeof globalThis) | null = null;
+
+    const rwVirtualPath = (u: string): string => {
+      if (typeof u !== 'string') return u;
+      if (u.startsWith('/') && !u.startsWith('//') && !u.startsWith('/host/') && !u.startsWith('/api/')) {
+        return `/host/stellite${u}`;
+      }
+      return u;
+    };
+
+    const isGamesNavControl = (el: Element | null): boolean => {
+      if (!el || el.nodeType !== 1) return false;
+      const btn = el.closest('a,button,[role="button"]');
+      if (!btn) return false;
+      if (btn.closest('aside,nav,.rail,.bar,.player > .bar')) return true;
+      const href = String(btn.getAttribute('href') || '');
+      if (href && ((href.startsWith('#') && href !== STELLITE_RDR_HASH) || href === '/')) return true;
+      const txt = String(btn.textContent || '').replace(/\s+/g, ' ').trim().toLowerCase();
+      if (txt === 'games' || txt === 'back to games' || txt.includes('back to games') || txt.includes('ctrl k')) {
+        return true;
+      }
+      const aria = String(btn.getAttribute('aria-label') || '').toLowerCase();
+      if (aria.includes('games') || aria.includes('search')) return true;
+      return false;
+    };
+
+    const enforceDomLock = (doc: Document) => {
+      try {
+        if (!doc.querySelector('style[data-studymath-rdr-lock="1"]')) {
+          const styleEl = doc.createElementNS('http://www.w3.org/1999/xhtml', 'style');
+          styleEl.setAttribute('data-studymath-rdr-lock', '1');
+          styleEl.textContent = STELLITE_RDR_LOCK_CSS;
+          const target =
+            doc.head ||
+            doc.querySelector('foreignObject > html > head') ||
+            doc.querySelector('foreignObject > html') ||
+            doc.body ||
+            doc.documentElement;
+          target?.appendChild(styleEl);
+        }
+
+        const els = doc.querySelectorAll('aside,nav,.rail,.skip-link,[role="dialog"],.player > .bar,a,button');
+        for (let i = 0; i < els.length; i++) {
+          const el = els[i] as HTMLElement;
+          const tag = el.tagName.toLowerCase();
+          if (tag === 'a' || tag === 'button') {
+            if (isGamesNavControl(el)) {
+              el.style.setProperty('display', 'none', 'important');
+              el.setAttribute('aria-hidden', 'true');
+            }
+          } else {
+            el.style.setProperty('display', 'none', 'important');
+          }
+        }
+
+        // Also ensure any dynamically inserted virtual gex-frame stays inside /host/stellite/ scope
+        const gexFrames = doc.querySelectorAll('iframe.gex-frame, iframe[src^="/"]');
+        for (let i = 0; i < gexFrames.length; i++) {
+          const fr = gexFrames[i] as HTMLIFrameElement;
+          const curSrc = fr.getAttribute('src');
+          if (curSrc && curSrc.startsWith('/') && !curSrc.startsWith('/host/') && !curSrc.startsWith('//')) {
+            fr.setAttribute('src', `/host/stellite${curSrc}`);
+          }
+        }
+      } catch {
+        // ignore transient SVG mount errors
+      }
+    };
+
+    const attachToFrameWindow = () => {
+      if (cancelled) return;
+      const win = iframeRef.current?.contentWindow as (Window & typeof globalThis & { __smRdrLocked?: boolean }) | null;
+      const doc = iframeRef.current?.contentDocument;
+      if (!win || !doc || !doc.documentElement) return;
+
+      enforceDomLock(doc);
+
+      if (attachedWin !== win || !win.__smRdrLocked) {
+        attachedWin = win;
+        win.__smRdrLocked = true;
+
+        try {
+          if (win.location.hash !== STELLITE_RDR_HASH) {
+            win.location.hash = STELLITE_RDR_HASH;
+          }
+        } catch {
+          // ignore
+        }
+
+        win.addEventListener(
+          'hashchange',
+          (e) => {
+            if (win.location.hash !== STELLITE_RDR_HASH) {
+              e.stopImmediatePropagation();
+              win.location.hash = STELLITE_RDR_HASH;
+            }
+          },
+          true
+        );
+
+        win.addEventListener(
+          'keydown',
+          (e) => {
+            if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+              e.preventDefault();
+              e.stopImmediatePropagation();
+            }
+          },
+          true
+        );
+
+        doc.addEventListener(
+          'click',
+          (e) => {
+            if (isGamesNavControl(e.target as Element | null)) {
+              e.preventDefault();
+              e.stopImmediatePropagation();
+            }
+          },
+          true
+        );
+
+        // Route virtual /d72be11c.../xbox360/index.html iframe & setAttribute calls into /host/stellite/ scope
+        try {
+          const ifrProto = (win as unknown as { HTMLIFrameElement: typeof HTMLIFrameElement }).HTMLIFrameElement?.prototype;
+          const desc = ifrProto ? Object.getOwnPropertyDescriptor(ifrProto, 'src') : null;
+          if (desc && desc.set && ifrProto) {
+            Object.defineProperty(ifrProto, 'src', {
+              get() {
+                return desc.get?.call(this);
+              },
+              set(v: string) {
+                desc.set?.call(this, rwVirtualPath(v));
+              },
+              configurable: true,
+            });
+          }
+          const elProto = (win as unknown as { Element: typeof Element }).Element?.prototype;
+          const origSetAttr = elProto?.setAttribute;
+          if (elProto && origSetAttr) {
+            elProto.setAttribute = function (k: string, v: string) {
+              if (k === 'src' && typeof v === 'string' && this instanceof (win as unknown as { HTMLIFrameElement: typeof HTMLIFrameElement }).HTMLIFrameElement) {
+                v = rwVirtualPath(v);
+              }
+              return origSetAttr.call(this, k, v);
+            };
+          }
+        } catch {
+          // ignore
+        }
+
+        try {
+          observer?.disconnect();
+          observer = new MutationObserver(() => enforceDomLock(doc));
+          observer.observe(doc.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ['src'] });
+        } catch {
+          // ignore
+        }
+      }
+    };
+
+    const timer = window.setInterval(attachToFrameWindow, 120);
+    attachToFrameWindow();
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+      observer?.disconnect();
+    };
+  }, [item, sourceIndex, reloadNonce]);
+
   useEffect(() => {
     const onFsChange = () => {
       const activeNative = Boolean(getNativeFullscreenElement());
@@ -134,7 +316,13 @@ export const GamePlayerModal: React.FC<GamePlayerModalProps> = ({
 
   const activeSource = item.sources[sourceIndex] || item.sources[0];
   const hostUrl = buildGameHostUrl(activeSource.s, activeSource.p);
-  const frameSrc = reloadNonce > 0 ? `${hostUrl}${hostUrl.includes('?') ? '&' : '?'}_r=${reloadNonce}` : hostUrl;
+  const frameSrc = (() => {
+    if (reloadNonce <= 0) return hostUrl;
+    const hashIdx = hostUrl.indexOf('#');
+    const base = hashIdx >= 0 ? hostUrl.slice(0, hashIdx) : hostUrl;
+    const hash = hashIdx >= 0 ? hostUrl.slice(hashIdx) : '';
+    return `${base}${base.includes('?') ? '&' : '?'}_r=${reloadNonce}${hash}`;
+  })();
 
   const requestNativeFullscreen = async (el: HTMLElement | null): Promise<boolean> => {
     if (!el) return false;
@@ -392,7 +580,7 @@ export const GamePlayerModal: React.FC<GamePlayerModalProps> = ({
             }
           }}
           sandbox="allow-scripts allow-same-origin allow-pointer-lock allow-forms allow-popups allow-modals"
-          allow="fullscreen; autoplay; gamepad; clipboard-read; clipboard-write; xr-spatial-tracking; microphone"
+          allow="fullscreen; autoplay; gamepad; clipboard-read; clipboard-write; xr-spatial-tracking; microphone; cross-origin-isolated"
           className="w-full h-full border-0 block bg-black"
         />
       </div>

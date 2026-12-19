@@ -79,6 +79,7 @@ export const GAME_CATEGORIES = [
 
 export const SOURCE_FILTERS: { id: 'all' | SourceKey; label: string }[] = [
   { id: 'all', label: 'All Libraries' },
+  { id: 'stellite', label: 'Stellite Webports' },
   { id: 'gilla', label: 'LILBIG4DEVS' },
   { id: 'doszone', label: 'DOS Zone' },
   { id: 'noah', label: "Noah's Tutoring" },
@@ -95,6 +96,9 @@ export function buildThumbUrl(thumb: CatalogThumb | null): string | null {
   if (!thumb || !thumb.path) return null;
   if (/^https?:\/\//i.test(thumb.path)) return null;
   const clean = thumb.path.startsWith('/') ? thumb.path : `/${thumb.path}`;
+  if ((thumb.source as string) === 'webport') {
+    return clean;
+  }
   return `/api/thumb/${thumb.source}${clean}`;
 }
 

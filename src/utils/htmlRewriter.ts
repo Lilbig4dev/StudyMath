@@ -8,17 +8,19 @@ export type GameSourceId =
   | 'doszone'
   | 'doszone-cdn'
   | 'doszone-br'
-  | 'doszone-uploads';
+  | 'doszone-uploads'
+  | 'stellite';
 
 export const ALLOWED_SOURCES: Record<GameSourceId, string> = {
   basket: 'https://basket.us.com',
   truffled: 'https://truffled.lol',
   noah: 'https://noahstutoring.academy',
-  gilla: 'https://gillawebxr.pages.dev',
+  gilla: 'https://gilla-webxr.pages.dev',
   doszone: 'https://dos.zone',
   'doszone-cdn': 'https://cdn.dos.zone',
   'doszone-br': 'https://br.cdn.dos.zone',
   'doszone-uploads': 'https://storage.yandexcloud.net',
+  stellite: 'https://dvmathcounts.com',
 };
 
 export interface SafeUpstreamTarget {
@@ -400,6 +402,16 @@ export function buildDosZoneStandaloneHtml(html: string): string | null {
 </html>`;
 }
 
+export const STELLITE_RDR_HASH = '#CDCsxDo83AfwW0bQAtzQKEIXaNyGahptZ5ozKiJutmxJ';
+
+export const STELLITE_RDR_LOCK_CSS = `html,body{margin:0!important;padding:0!important;width:100%!important;height:100%!important;overflow:hidden!important;background:#05070b!important;}
+aside,nav,.rail,.skip-link,.toasts,[role="dialog"]{display:none!important;visibility:hidden!important;pointer-events:none!important;}
+.player{position:fixed!important;inset:0!important;width:100vw!important;height:100vh!important;margin:0!important;padding:0!important;z-index:9999!important;background:#05070b!important;display:flex!important;flex-direction:column!important;}
+.player>.bar{display:none!important;visibility:hidden!important;height:0!important;min-height:0!important;overflow:hidden!important;pointer-events:none!important;}
+.player>.frame,.player>.frame.gex-stage{position:relative!important;flex:1 1 auto!important;width:100%!important;height:100%!important;margin:0!important;padding:0!important;border:0!important;border-radius:0!important;}
+iframe.gex-frame{position:absolute!important;inset:0!important;width:100%!important;height:100%!important;border:0!important;}
+.player-failure .r>button.btn.ghost,.player-failure button.ghost,.player-failure a{display:none!important;pointer-events:none!important;}`;
+
 /**
  * Rewrites imported HTML game documents so they execute cleanly inside StudyMath:
  * - Strips frame-blocking meta tags (X-Frame-Options, CSP frame-ancestors)
@@ -413,6 +425,19 @@ export function rewriteGameHtml(html: string, source: GameSourceId): string {
     if (standalone) {
       return standalone;
     }
+  }
+
+  // Stellite ships its SPA shell as an SVG+XHTML XML document (logo.svg).
+  // When rewriteGameHtml is invoked directly on an SVG shell, inject a CDATA runtime shim.
+  if (source === 'stellite' && /^\s*<svg\b/i.test(html)) {
+    const rawShim = buildRuntimeShim('stellite');
+    const cdataShim = rawShim
+      .replace(
+        '<script data-studymath-shim="1">',
+        '<script type="text/javascript" data-studymath-shim="1"><![CDATA['
+      )
+      .replace('</script>', ']]></script>');
+    return html.replace(/<svg\b[^>]*>/i, (match) => `${match}${cdataShim}`);
   }
 
   const prefix = `/host/${source}`;
@@ -534,9 +559,26 @@ document.addEventListener('pointerlockchange', () => updateLookHint());`
       `img.crossOrigin = 'anonymous'; img.src = $1assets/tex/Gilla_LoadingSanta.jpg$1`
     );
     // Always route Gilla multiplayer WebSocket straight to StudyMath's built-in /ws room server
+    // (upstream added HAS_SERVER/OFFLINE_ONLY/GILLA_SERVER pointing at gilla.endlock.net; force SERVER='' and OFFLINE_ONLY=false)
     out = out.replace(
       /const\s+LOCAL_PAGE\s*=\s*\/\^[^;]+;/,
       `const LOCAL_PAGE = true;`
+    );
+    out = out.replace(
+      /const\s+HAS_SERVER\s*=\s*[^;]+;/,
+      `const HAS_SERVER = true;`
+    );
+    out = out.replace(
+      /const\s+OFFLINE_ONLY\s*=\s*[^;]+;/,
+      `const OFFLINE_ONLY = false;`
+    );
+    out = out.replace(
+      /let\s+SERVER\s*=\s*\([^;]+;/,
+      `let SERVER = '';`
+    );
+    out = out.replace(
+      /window\.GILLA_SERVER\s*=\s*[^;]+;/g,
+      `window.GILLA_SERVER = '';`
     );
     // Always auto-join a public server on game entry (players can switch to any public/private code on GillaOS)
     out = out.replace(
@@ -820,6 +862,8 @@ function closePeer(id) { const p = peers.get(id); if (p) { p.pc.close(); if (p.e
     out = out.replace(/<head\b[^>]*>/i, (match) => `${match}${headInject}`);
   } else if (/<html\b[^>]*>/i.test(out)) {
     out = out.replace(/<html\b[^>]*>/i, (match) => `${match}<head>${headInject}</head>`);
+  } else if (/<svg\b[^>]*>/i.test(out)) {
+    out = out.replace(/<svg\b[^>]*>/i, (match) => `${match}${headInject}`);
   } else {
     out = `${headInject}${out}`;
   }

@@ -304,6 +304,11 @@ async function startServer() {
   const app = express();
   app.disable('x-powered-by');
   app.set('trust proxy', 1);
+  app.use((_req, res, next) => {
+    res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
+    res.setHeader('Cross-Origin-Embedder-Policy', 'credentialless');
+    next();
+  });
   const httpServer = http.createServer(app);
   const gillaWs = attachGillaWebSocketServer(httpServer);
   const devscordWs = attachDevscordWebSocketServer(httpServer);
@@ -346,6 +351,98 @@ async function startServer() {
       ...gillaWs.getStatus(),
       devscordOnline: devscordWs.getOnlineCount(),
     });
+  });
+
+  // ---------------------------------------------------------------------------
+  // LOCAL WEBPORT ASSET LOADER: /host/webport/* & /api/thumb/webport/*
+  // ---------------------------------------------------------------------------
+  app.get('/host/webport/*', (req, res) => {
+    const rawRest = req.originalUrl.slice('/host/webport'.length) || '/';
+    const safeRel = path.normalize(rawRest).replace(/^(\.\.[\/\\])+/, '');
+    const absPath = path.join(__dirname, 'public', safeRel);
+    if (!absPath.startsWith(path.join(__dirname, 'public'))) {
+      res.status(403).end();
+      return;
+    }
+    if (fs.existsSync(absPath)) {
+      res.sendFile(absPath);
+    } else {
+      res.status(404).send('Webport game file not found');
+    }
+  });
+
+  app.get('/api/thumb/webport/*', (req, res) => {
+    const rawRest = req.originalUrl.slice('/api/thumb/webport'.length) || '/';
+    const safeRel = path.normalize(rawRest).replace(/^(\.\.[\/\\])+/, '');
+    const absPath = path.join(__dirname, 'public', safeRel);
+    if (!absPath.startsWith(path.join(__dirname, 'public'))) {
+      res.status(403).end();
+      return;
+    }
+    if (fs.existsSync(absPath)) {
+      res.sendFile(absPath);
+    } else {
+      res.status(404).end();
+    }
+  });
+
+  // ---------------------------------------------------------------------------
+  // STELLITE ROOT ASSET PROXY: /5xd63rmqt9220uq.json, *.bin, *.wasm, /assets/*
+  // ---------------------------------------------------------------------------
+  app.use(async (req, res, next) => {
+    const p = req.path;
+    const isStelliteJson =
+      /^\/[a-z0-9_-]{8,30}\.json$/i.test(p) &&
+      !p.startsWith('/data/') &&
+      !p.startsWith('/api/');
+    const isStelliteJs = /^\/[a-z0-9_-]{8,30}\.js$/i.test(p);
+    const isStelliteRootAsset =
+      p.endsWith('.bin') ||
+      p.endsWith('.wasm') ||
+      isStelliteJson ||
+      (p.startsWith('/assets/') && !p.startsWith('/assets/aistudio')) ||
+      isStelliteJs ||
+      /^\/[a-f0-9]{40,}(?:\/.*)?$/i.test(p);
+    if (isStelliteRootAsset) {
+      const target = resolveSafeUpstreamUrl('stellite', req.originalUrl);
+      if (target) {
+        try {
+          const upstream = await fetch(target.url, {
+            headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36' },
+            signal: AbortSignal.timeout(20000),
+          });
+          if (upstream.ok || upstream.status === 206) {
+            res.status(upstream.status);
+            const ct = upstream.headers.get('content-type');
+            if (ct) res.setHeader('Content-Type', ct);
+            if (isStelliteJson || isStelliteJs) {
+              res.setHeader('Cache-Control', 'private, no-store');
+            }
+            upstream.headers.forEach((value, key) => {
+              const lower = key.toLowerCase();
+              if (lower.startsWith('x-') && lower !== 'x-frame-options') {
+                res.setHeader(key, value);
+              }
+            });
+            res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
+            res.setHeader('Cross-Origin-Embedder-Policy', 'credentialless');
+            res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+            const swAllowed = upstream.headers.get('service-worker-allowed');
+            if (swAllowed) res.setHeader('Service-Worker-Allowed', swAllowed);
+            if (upstream.body) {
+              Readable.fromWeb(upstream.body as unknown as WebReadableStream<Uint8Array>).pipe(res);
+              return;
+            }
+            const buf = Buffer.from(await upstream.arrayBuffer());
+            res.send(buf);
+            return;
+          }
+        } catch {
+          // fall through
+        }
+      }
+    }
+    next();
   });
 
   // ---------------------------------------------------------------------------
@@ -464,10 +561,13 @@ async function startServer() {
       }
 
       const rawContentType = upstream.headers.get('content-type') || 'application/octet-stream';
+      const isStelliteSvgShell =
+        target.source === 'stellite' && target.cleanPath.toLowerCase().endsWith('.svg');
       const isHtml =
-        rawContentType.toLowerCase().includes('text/html') ||
-        target.cleanPath.endsWith('.html') ||
-        target.cleanPath.endsWith('/');
+        !isStelliteSvgShell &&
+        (rawContentType.toLowerCase().includes('text/html') ||
+          target.cleanPath.endsWith('.html') ||
+          target.cleanPath.endsWith('/'));
 
       if (isHtml) {
         const html = await upstream.text();
@@ -509,7 +609,8 @@ async function startServer() {
         const isIsolatedWasmTool =
           (target.source === 'truffled' &&
             /^\/tools\/(playjs|dolphin|axa|eden|vita3k)\//i.test(target.cleanPath)) ||
-          (target.source === 'doszone' && /^\/(vcmi|vcsky)\//i.test(target.cleanPath));
+          (target.source === 'doszone' && /^\/(vcmi|vcsky)\//i.test(target.cleanPath)) ||
+          target.source === 'stellite';
 
         const rewritten = rewriteGameHtml(html, target.source);
         if (target.source === 'doszone') {
@@ -532,7 +633,8 @@ async function startServer() {
       const isIsolatedWasmAsset =
         (target.source === 'truffled' &&
           /^\/tools\/(playjs|dolphin|axa|eden|vita3k)\//i.test(target.cleanPath)) ||
-        (target.source === 'doszone' && /^\/(vcmi|vcsky)\//i.test(target.cleanPath));
+        (target.source === 'doszone' && /^\/(vcmi|vcsky)\//i.test(target.cleanPath)) ||
+        target.source === 'stellite';
       const resolvedCt = resolveBinaryContentType(target.source, target.cleanPath, rawContentType);
       const upstreamEncoding = upstream.headers.get('content-encoding');
       const rawLength = Number(upstream.headers.get('content-length') || '0');
@@ -549,15 +651,33 @@ async function startServer() {
         rawLength > 0 &&
         rawLength <= DOSZONE_BUNDLE_MAX_ITEM_BYTES;
 
+      const isStelliteDynamic =
+        target.source === 'stellite' &&
+        (isStelliteSvgShell || /\.(?:js|json)(?:$|\?)/i.test(target.cleanPath));
       res.status(upstream.status);
       res.setHeader('Content-Type', resolvedCt);
       res.setHeader(
         'Cache-Control',
-        target.source.startsWith('doszone-') ? 'public, max-age=86400' : 'public, max-age=3600'
+        isStelliteDynamic
+          ? 'private, no-store'
+          : target.source.startsWith('doszone-')
+            ? 'public, max-age=86400'
+            : 'public, max-age=3600'
       );
       if (isIsolatedWasmAsset) {
         res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
         res.setHeader('Cross-Origin-Embedder-Policy', 'credentialless');
+        res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+        const swAllowed = upstream.headers.get('service-worker-allowed');
+        if (swAllowed) res.setHeader('Service-Worker-Allowed', swAllowed);
+      }
+      if (target.source === 'stellite') {
+        upstream.headers.forEach((value, key) => {
+          const lower = key.toLowerCase();
+          if (lower.startsWith('x-') && lower !== 'x-frame-options') {
+            res.setHeader(key, value);
+          }
+        });
       }
       const contentRange = upstream.headers.get('content-range');
       if (contentRange) res.setHeader('Content-Range', contentRange);
@@ -578,6 +698,20 @@ async function startServer() {
         return;
       }
 
+      if (target.source === 'stellite' && target.cleanPath.split('?')[0].endsWith('.js')) {
+        const jsText = await upstream.text();
+        const idPat = '(?:[A-Za-z0-9_$]|\\\\u\\{[0-9a-fA-F]+\\}|\\\\u[0-9a-fA-F]{4})+';
+        const revWord =
+          '(?:\\\\u\\{72\\}|\\\\u0072|r)(?:\\\\u\\{65\\}|\\\\u0065|e)(?:\\\\u\\{76\\}|\\\\u0076|v)(?:\\\\u\\{69\\}|\\\\u0069|i)(?:\\\\u\\{73\\}|\\\\u0073|s)(?:\\\\u\\{69\\}|\\\\u0069|i)(?:\\\\u\\{6f\\}|\\\\u006f|o)(?:\\\\u\\{6e\\}|\\\\u006e|n)';
+        const revCheckRe = new RegExp(
+          `await\\s+${idPat}\\(${idPat}\\)\\s*!==\\s*${idPat}\\.${revWord}`,
+          'g'
+        );
+        const patched = jsText.replace(revCheckRe, 'false');
+        res.setHeader('Content-Length', String(Buffer.byteLength(patched, 'utf8')));
+        res.send(patched);
+        return;
+      }
       // Only pass upstream Content-Length when upstream was NOT compressed (fetch auto-decompresses br/gzip)
       if (rawLength > 0 && !upstreamEncoding) {
         res.setHeader('Content-Length', String(rawLength));
@@ -600,6 +734,18 @@ async function startServer() {
       clearTimeout(connectTimer);
       const msg = err instanceof Error ? err.message : 'Failed to load game asset';
       if (!res.headersSent) {
+        const pathOnly = (target.cleanPath.split('?')[0] || '/').toLowerCase();
+        const isDocReq = pathOnly === '/' || pathOnly.endsWith('.html') || pathOnly.endsWith('.htm') || pathOnly.endsWith('/');
+        if (isDocReq) {
+          const safeHost = target.origin.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+          const safeMsg = msg.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+          res.status(502);
+          res.setHeader('Content-Type', 'text/html; charset=utf-8');
+          res.send(
+            `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Source Temporarily Unreachable</title></head><body style="margin:0;background:#07090f;color:#e2e8f0;font-family:system-ui,-apple-system,sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;padding:24px;box-sizing:border-box;"><div style="max-width:440px;width:100%;background:#111520;border:1px solid rgba(255,255,255,0.09);border-radius:16px;padding:24px;text-align:center;"><h1 style="margin:0 0 8px;font-size:18px;font-weight:700;color:#fff;">Upstream host unreachable</h1><p style="margin:0 0 18px;font-size:13px;line-height:1.5;color:#94a3b8;">Could not load live game files from <strong style="color:#cbd5e1;">${safeHost}</strong> (${safeMsg}). Try again once the host responds.</p><button type="button" onclick="location.reload()" style="background:#4f46e5;color:#fff;border:0;border-radius:10px;padding:9px 18px;font-size:13px;font-weight:600;cursor:pointer;">Retry</button></div></body></html>`
+          );
+          return;
+        }
         res.status(502).send(`Game loader error: ${msg}`);
       } else {
         res.end();
