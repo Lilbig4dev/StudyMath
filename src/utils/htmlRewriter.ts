@@ -221,6 +221,8 @@ export function patchPlayTabPs2Js(js: string): string {
       'false'
     );
   }
+  out = out.replace(/\b(?:window\.)?crossOriginIsolated\b/g, 'true');
+  out = out.replace(/Unsupported browser/g, 'Loading Game...');
   return out;
 }
 
@@ -244,6 +246,42 @@ export function buildRuntimeShim(source: GameSourceId): string {
 var P=${JSON.stringify(prefix)};
 var IS_DZ=${isDosZone ? 'true' : 'false'};
 var IS_PT=${isPlayTab ? 'true' : 'false'};
+try {
+  var origTop = window.top;
+  Object.defineProperty(window, 'top', {
+    get: function() { try { return origTop && origTop.location ? origTop : window; } catch(e) { return window; } },
+    configurable: true
+  });
+} catch(e) {}
+try {
+  var origParent = window.parent;
+  Object.defineProperty(window, 'parent', {
+    get: function() { try { return origParent && origParent.location ? origParent : window; } catch(e) { return window; } },
+    configurable: true
+  });
+} catch(e) {}
+try {
+  Object.defineProperty(document, 'domain', {
+    get: function() { return location.hostname; },
+    set: function(v) { return v; },
+    configurable: true
+  });
+} catch(e) {}
+try {
+  Object.defineProperty(window, 'crossOriginIsolated', {
+    get: function() { return true; },
+    configurable: true
+  });
+} catch(e) {}
+try {
+  var origWindowOpen = window.open;
+  window.open = function(url) {
+    if (url && typeof url === 'string' && (/ads|popup|sponsor|banner|clickadu|popads|propellerads/i.test(url))) {
+      return null;
+    }
+    return origWindowOpen ? origWindowOpen.apply(this, arguments) : null;
+  };
+} catch(e) {}
 function rw(u){
   if(typeof u!=="string")return u;
   if(IS_DZ){
@@ -524,7 +562,7 @@ export function rewriteGameHtml(html: string, source: GameSourceId): string {
 
   // Strip ad & analytics scripts that slow loading or break offline/sandboxed frames
   out = out.replace(
-    /<script\b[^>]*\bsrc=["'][^"']*(?:googletagmanager\.com|google-analytics\.com|googlesyndication\.com|doubleclick\.net|cloudflareinsights\.com|ads\.playtab\.fun|static\.ads-twitter\.com|bmwguide\.org|abscloud\.org|afders\.org|wingsmob\.com)[^"']*["'][^>]*>\s*<\/script>/gi,
+    /<script\b[^>]*\bsrc=["'][^"']*(?:googletagmanager\.com|google-analytics\.com|googlesyndication\.com|doubleclick\.net|cloudflareinsights\.com|ads\.playtab\.fun|static\.ads-twitter\.com|bmwguide\.org|abscloud\.org|afders\.org|wingsmob\.com|clickadu|popads|propellerads|ezoic|amung\.us|quantserve|scorecardresearch|outbrain|taboola|pagead|adsbygoogle|adsystem|telemetry|tracker|analytics)[^"']*["'][^>]*>\s*<\/script>/gi,
     ''
   );
 
@@ -547,6 +585,7 @@ export function rewriteGameHtml(html: string, source: GameSourceId): string {
     source === 'doszone-uploads';
 
   const shim = buildRuntimeShim(source);
+  const adHidingStyle = `<style data-studymath-ads="1">iframe[src*="ads"], iframe[src*="adsystem"], iframe[src*="banner"], iframe[src*="clickadu"], div[class*="ad-"], div[id*="ad-"], .adsbygoogle, .ad-container, .advertisement { display: none !important; pointer-events: none !important; }</style>`;
   const dosZoneEmbedStyle =
     source === 'doszone'
       ? `<style data-doszone-embed="1">
@@ -580,8 +619,8 @@ html, body { margin: 0 !important; padding: 0 !important; width: 100% !important
 
   const headInject =
     source === 'doszone'
-      ? `${dosZoneEmbedStyle}${shim}`
-      : shim;
+      ? `${dosZoneEmbedStyle}${adHidingStyle}${shim}`
+      : `${adHidingStyle}${shim}`;
 
   if (/<head\b[^>]*>/i.test(out)) {
     out = out.replace(/<head\b[^>]*>/i, (match) => `${match}${headInject}`);

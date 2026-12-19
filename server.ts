@@ -355,6 +355,19 @@ async function startServer() {
   // 1. REAL IMPORTED GAME / APP HTML, JS & ASSET LOADER: /host/:source/*
   //    Supports ALL 24 user-requested site origins!
   // ---------------------------------------------------------------------------
+  app.options('/host/:source/*', (_req, res) => {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, HEAD, POST, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', '*');
+    res.status(204).end();
+  });
+  app.options('/host/:source', (_req, res) => {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, HEAD, POST, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', '*');
+    res.status(204).end();
+  });
+
   app.get('/host/:source', (req, res, next) => {
     if (req.path.endsWith('/')) {
       next();
@@ -369,6 +382,10 @@ async function startServer() {
   });
 
   app.get('/host/:source/*', async (req, res) => {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, HEAD, POST, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', '*');
+
     const sourceParam = String(req.params.source || '');
     const rawRest = req.originalUrl.slice(`/host/${sourceParam}`.length) || '/';
 
@@ -561,6 +578,8 @@ async function startServer() {
 
         const isIsolatedWasmTool =
           target.source === 'playtab-ps2' ||
+          target.source === 'playtab-play' ||
+          target.source === 'playtab' ||
           (target.source === 'truffled' &&
             /^\/tools\/(playjs|dolphin|axa|eden|vita3k)\//i.test(target.cleanPath)) ||
           (target.source === 'doszone' && /^\/(vcmi|vcsky)\//i.test(target.cleanPath));
@@ -584,6 +603,8 @@ async function startServer() {
       // Binary / JS / CSS / WASM / .swf / .data / .pck / .jsdos / media passthrough
       const isIsolatedWasmAsset =
         target.source === 'playtab-ps2' ||
+        target.source === 'playtab-play' ||
+        target.source === 'playtab' ||
         (target.source === 'truffled' &&
           /^\/tools\/(playjs|dolphin|axa|eden|vita3k)\//i.test(target.cleanPath)) ||
         (target.source === 'doszone' && /^\/(vcmi|vcsky)\//i.test(target.cleanPath));
