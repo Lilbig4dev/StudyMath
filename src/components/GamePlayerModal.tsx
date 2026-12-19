@@ -359,7 +359,7 @@ export const GamePlayerModal: React.FC<GamePlayerModalProps> = ({
               // ignore focus error
             }
           }}
-          sandbox="allow-scripts allow-same-origin allow-pointer-lock allow-forms allow-popups allow-modals"
+          sandbox="allow-scripts allow-same-origin allow-pointer-lock allow-forms"
           allow="fullscreen; autoplay; gamepad; clipboard-read; clipboard-write; xr-spatial-tracking; microphone"
           className="w-full h-full border-0 block bg-black"
         />

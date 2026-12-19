@@ -440,7 +440,7 @@ export const HtmlRunnerSection: React.FC = () => {
                   // ignore
                 }
               }}
-              sandbox="allow-scripts allow-same-origin allow-pointer-lock allow-forms allow-popups allow-modals allow-downloads"
+              sandbox="allow-scripts allow-same-origin allow-pointer-lock allow-forms"
               allow="fullscreen; autoplay; gamepad; clipboard-read; clipboard-write; xr-spatial-tracking; microphone; accelerometer; gyroscope"
               className="w-full h-full border-0 block bg-black"
             />
