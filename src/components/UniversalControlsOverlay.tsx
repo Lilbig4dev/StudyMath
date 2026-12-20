@@ -16,10 +16,12 @@ import {
   KEY_DEFS,
   mapGamepadStateToActions,
   sendPerfModeToIframe,
+  sendResumeAudioToIframe,
   type ControlPresetId,
   type GamepadBridgeMode,
   type KeyBinding,
   type MoveKeyScheme,
+  type VirtualCursorState,
 } from '../utils/universalControls';
 
 interface UniversalControlsOverlayProps {
@@ -45,6 +47,7 @@ export const UniversalControlsOverlay: React.FC<UniversalControlsOverlayProps> =
   const [preset, setPreset] = useState<ControlPresetId>(defaultPreset);
   const [moveScheme, setMoveScheme] = useState<MoveKeyScheme>(defaultMoveScheme);
   const [gamepadMode, setGamepadMode] = useState<GamepadBridgeMode>('hybrid');
+  const [lookSpeed, setLookSpeed] = useState<number>(1.2);
   const [turboMode, setTurboMode] = useState<boolean>(() => detectTouchDevice());
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [connectedPadName, setConnectedPadName] = useState<string | null>(null);
@@ -53,17 +56,27 @@ export const UniversalControlsOverlay: React.FC<UniversalControlsOverlayProps> =
   const [stickOffset, setStickOffset] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
   const stickBaseRef = useRef<HTMLDivElement | null>(null);
   const stickPointerIdRef = useRef<number | null>(null);
-  const lookPointerRef = useRef<{ id: number; lastX: number; lastY: number } | null>(null);
+  const lookPointerRef = useRef<{
+    id: number;
+    startX: number;
+    startY: number;
+    lastX: number;
+    lastY: number;
+    downAt: number;
+    moved: boolean;
+  } | null>(null);
 
-  // Track active virtual keys & gamepad keys cleanly in refs to avoid stuck keys or wasted events
+  // Track active virtual keys & mouse buttons cleanly in refs to avoid stuck/spamming inputs
   const touchHeldKeysRef = useRef<Map<string, KeyBinding>>(new Map());
+  const touchHeldMouseRef = useRef<Set<number>>(new Set());
   const padHeldKeysRef = useRef<Map<string, KeyBinding>>(new Map());
   const padHeldMouseRef = useRef<Set<number>>(new Set());
-  const virtualCursorRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
+  const virtualCursorRef = useRef<VirtualCursorState>({ x: 0, y: 0, buttonsMask: 0 });
 
   const presetRef = useRef(preset);
   const moveSchemeRef = useRef(moveScheme);
   const gamepadModeRef = useRef(gamepadMode);
+  const lookSpeedRef = useRef(lookSpeed);
   const turboModeRef = useRef(turboMode);
 
   useEffect(() => {
@@ -79,29 +92,58 @@ export const UniversalControlsOverlay: React.FC<UniversalControlsOverlayProps> =
   }, [gamepadMode]);
 
   useEffect(() => {
+    lookSpeedRef.current = lookSpeed;
+  }, [lookSpeed]);
+
+  useEffect(() => {
     turboModeRef.current = turboMode;
     sendPerfModeToIframe(iframeRef.current, turboMode);
   }, [turboMode, iframeRef]);
 
-  // Helper to press/release a touch-held key cleanly
   const setTouchKey = (binding: KeyBinding, active: boolean) => {
     const held = touchHeldKeysRef.current;
     const isCurrentlyHeld = held.has(binding.code);
     if (active && !isCurrentlyHeld) {
       held.set(binding.code, binding);
       dispatchIframeKey(iframeRef.current, binding, true);
+      sendResumeAudioToIframe(iframeRef.current);
     } else if (!active && isCurrentlyHeld) {
       held.delete(binding.code);
       dispatchIframeKey(iframeRef.current, binding, false);
     }
   };
 
-  // Release all held touch & pad inputs when unmounting or hiding controls
+  const setTouchMouse = (button: number, active: boolean, emitClickOnUp = false) => {
+    const held = touchHeldMouseRef.current;
+    const isCurrentlyHeld = held.has(button);
+    if (active && !isCurrentlyHeld) {
+      held.add(button);
+      dispatchIframeMouseButton(iframeRef.current, button, true, virtualCursorRef.current, {
+        emitClick: false,
+      });
+      sendResumeAudioToIframe(iframeRef.current);
+    } else if (!active && isCurrentlyHeld) {
+      held.delete(button);
+      dispatchIframeMouseButton(iframeRef.current, button, false, virtualCursorRef.current, {
+        emitClick: emitClickOnUp,
+      });
+    }
+  };
+
   const releaseAllTouchInputs = () => {
     touchHeldKeysRef.current.forEach((binding) => {
       dispatchIframeKey(iframeRef.current, binding, false);
     });
     touchHeldKeysRef.current.clear();
+    touchHeldMouseRef.current.forEach((btn) => {
+      dispatchIframeMouseButton(iframeRef.current, btn, false, virtualCursorRef.current, {
+        emitClick: false,
+      });
+    });
+    touchHeldMouseRef.current.clear();
+    virtualCursorRef.current.buttonsMask = 0;
+    stickPointerIdRef.current = null;
+    lookPointerRef.current = null;
     setStickOffset({ x: 0, y: 0 });
   };
 
@@ -111,15 +153,30 @@ export const UniversalControlsOverlay: React.FC<UniversalControlsOverlayProps> =
     }
   }, [showPanel]);
 
+  // Safety cleanup on window blur / visibility change / unmount so mouse/fire never gets stuck
   useEffect(() => {
+    const onGlobalRelease = () => {
+      if (touchHeldMouseRef.current.size > 0) {
+        touchHeldMouseRef.current.forEach((btn) => {
+          dispatchIframeMouseButton(iframeRef.current, btn, false, virtualCursorRef.current, {
+            emitClick: false,
+          });
+        });
+        touchHeldMouseRef.current.clear();
+      }
+    };
+    window.addEventListener('blur', onGlobalRelease);
     return () => {
+      window.removeEventListener('blur', onGlobalRelease);
       releaseAllTouchInputs();
       padHeldKeysRef.current.forEach((binding) => {
         dispatchIframeKey(iframeRef.current, binding, false);
       });
       padHeldKeysRef.current.clear();
       padHeldMouseRef.current.forEach((btn) => {
-        dispatchIframeMouseButton(iframeRef.current, btn, false, virtualCursorRef.current);
+        dispatchIframeMouseButton(iframeRef.current, btn, false, virtualCursorRef.current, {
+          emitClick: false,
+        });
       });
       padHeldMouseRef.current.clear();
     };
@@ -135,9 +192,12 @@ export const UniversalControlsOverlay: React.FC<UniversalControlsOverlayProps> =
       padHeldKeysRef.current.clear();
       padHeldMouseRef.current.clear();
       touchHeldKeysRef.current.clear();
+      touchHeldMouseRef.current.clear();
+      virtualCursorRef.current.buttonsMask = 0;
       lastDocKeyRef.current = '';
       lastDocObjRef.current = null;
       sendPerfModeToIframe(iframeRef.current, turboModeRef.current);
+      sendResumeAudioToIframe(iframeRef.current);
     };
     const attachToCurrentFrame = () => {
       const currentFrame = iframeRef.current;
@@ -175,6 +235,9 @@ export const UniversalControlsOverlay: React.FC<UniversalControlsOverlayProps> =
         }
       }
       setConnectedPadName(found);
+      if (found) {
+        sendResumeAudioToIframe(iframeRef.current);
+      }
     };
 
     syncConnectedName();
@@ -182,8 +245,9 @@ export const UniversalControlsOverlay: React.FC<UniversalControlsOverlayProps> =
     window.addEventListener('gamepaddisconnected', syncConnectedName);
 
     let rafId = 0;
+    let audioWakeTick = 0;
     const poll = () => {
-      // Detect same-origin iframe document swap or readyState completion (handles <iframe key=...> remounts & Blob HTML loads)
+      // Detect same-origin iframe document swap or readyState completion
       let docReady = true;
       try {
         const doc = iframeRef.current?.contentDocument || iframeRef.current?.contentWindow?.document || null;
@@ -196,12 +260,13 @@ export const UniversalControlsOverlay: React.FC<UniversalControlsOverlayProps> =
             if (wasUnready && stateKey !== 'loading') {
               padHeldKeysRef.current.clear();
               padHeldMouseRef.current.clear();
+              virtualCursorRef.current.buttonsMask = 0;
               sendPerfModeToIframe(iframeRef.current, turboModeRef.current);
+              sendResumeAudioToIframe(iframeRef.current);
             }
           }
           if (stateKey === 'loading') docReady = false;
         } else {
-          // Cross-origin iframe or detached frame: allow postMessage/dispatch fallback cleanly
           lastDocObjRef.current = null;
           lastDocKeyRef.current = '';
         }
@@ -223,9 +288,13 @@ export const UniversalControlsOverlay: React.FC<UniversalControlsOverlayProps> =
         if (activePad && gamepadModeRef.current === 'hybrid') {
           const snap = mapGamepadStateToActions(activePad, {
             moveScheme: moveSchemeRef.current,
+            lookSensitivity: Math.round(14 * lookSpeedRef.current),
+            prevHeldMouse: padHeldMouseRef.current,
           });
           const nextKeys = new Map<string, KeyBinding>();
           for (const k of snap.heldKeys) nextKeys.set(k.code, k);
+
+          let hadNewInput = false;
 
           // Diff key releases
           padHeldKeysRef.current.forEach((binding, code) => {
@@ -234,27 +303,35 @@ export const UniversalControlsOverlay: React.FC<UniversalControlsOverlayProps> =
               padHeldKeysRef.current.delete(code);
             }
           });
-          // Diff key presses (latch only when dispatch succeeded into a ready target)
+          // Diff key presses (latch only when dispatch succeeded into ready target)
           nextKeys.forEach((binding, code) => {
             if (!padHeldKeysRef.current.has(code)) {
               if (dispatchIframeKey(iframeRef.current, binding, true)) {
                 padHeldKeysRef.current.set(code, binding);
+                hadNewInput = true;
               }
             }
           });
 
-          // Diff mouse clicks
+          // Diff mouse clicks cleanly (no repeat spam; press once, release once)
           const nextMouse = new Set<number>(snap.mouseButtons);
           padHeldMouseRef.current.forEach((btn) => {
             if (!nextMouse.has(btn)) {
-              dispatchIframeMouseButton(iframeRef.current, btn, false, virtualCursorRef.current);
+              dispatchIframeMouseButton(iframeRef.current, btn, false, virtualCursorRef.current, {
+                emitClick: false,
+              });
               padHeldMouseRef.current.delete(btn);
             }
           });
           nextMouse.forEach((btn) => {
             if (!padHeldMouseRef.current.has(btn)) {
-              if (dispatchIframeMouseButton(iframeRef.current, btn, true, virtualCursorRef.current)) {
+              if (
+                dispatchIframeMouseButton(iframeRef.current, btn, true, virtualCursorRef.current, {
+                  emitClick: false,
+                })
+              ) {
                 padHeldMouseRef.current.add(btn);
+                hadNewInput = true;
               }
             }
           });
@@ -262,13 +339,19 @@ export const UniversalControlsOverlay: React.FC<UniversalControlsOverlayProps> =
           if (snap.lookDx !== 0 || snap.lookDy !== 0) {
             dispatchIframeMouseMove(iframeRef.current, snap.lookDx, snap.lookDy, virtualCursorRef.current);
           }
+
+          if (hadNewInput && audioWakeTick++ % 8 === 0) {
+            sendResumeAudioToIframe(iframeRef.current);
+          }
         } else if (padHeldKeysRef.current.size > 0 || padHeldMouseRef.current.size > 0) {
           padHeldKeysRef.current.forEach((binding) => {
             dispatchIframeKey(iframeRef.current, binding, false);
           });
           padHeldKeysRef.current.clear();
           padHeldMouseRef.current.forEach((btn) => {
-            dispatchIframeMouseButton(iframeRef.current, btn, false, virtualCursorRef.current);
+            dispatchIframeMouseButton(iframeRef.current, btn, false, virtualCursorRef.current, {
+              emitClick: false,
+            });
           });
           padHeldMouseRef.current.clear();
         }
@@ -284,7 +367,7 @@ export const UniversalControlsOverlay: React.FC<UniversalControlsOverlayProps> =
     };
   }, [iframeRef]);
 
-  // Analog stick pointer logic (supports diagonals cleanly)
+  // Smooth Left-Thumb Analog Movement Joystick
   const applyStickDelta = (clientX: number, clientY: number) => {
     const base = stickBaseRef.current;
     if (!base) return;
@@ -304,7 +387,7 @@ export const UniversalControlsOverlay: React.FC<UniversalControlsOverlayProps> =
 
     const normX = dx / maxRadius;
     const normY = dy / maxRadius;
-    const thresh = 0.28;
+    const thresh = 0.22;
     const useWasd = moveScheme === 'wasd';
 
     setTouchKey(useWasd ? KEY_DEFS.KeyW : KEY_DEFS.ArrowUp, normY < -thresh);
@@ -330,61 +413,140 @@ export const UniversalControlsOverlay: React.FC<UniversalControlsOverlayProps> =
     label: string;
     binding: KeyBinding;
     className?: string;
-  }> = ({ label, binding, className = '' }) => (
-    <button
-      type="button"
-      onPointerDown={(e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        try {
-          (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
-        } catch {
-          // ignore
-        }
-        setTouchKey(binding, true);
-      }}
-      onPointerUp={(e) => {
-        e.preventDefault();
+  }> = ({ label, binding, className = '' }) => {
+    const activePointerRef = useRef<number | null>(null);
+    const release = () => {
+      if (activePointerRef.current !== null) {
+        activePointerRef.current = null;
         setTouchKey(binding, false);
-      }}
-      onPointerCancel={() => setTouchKey(binding, false)}
-      style={{ touchAction: 'none' }}
-      className={`select-none active:scale-95 transition-transform ${className}`}
-    >
-      {label}
-    </button>
-  );
+      }
+    };
+    return (
+      <button
+        type="button"
+        onPointerDown={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          activePointerRef.current = e.pointerId;
+          try {
+            (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+          } catch {
+            // ignore
+          }
+          setTouchKey(binding, true);
+        }}
+        onPointerUp={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          release();
+        }}
+        onPointerCancel={release}
+        onLostPointerCapture={release}
+        style={{ touchAction: 'none' }}
+        className={`select-none active:scale-95 transition-transform ${className}`}
+      >
+        {label}
+      </button>
+    );
+  };
 
   const TouchMouseButton: React.FC<{
     label: string;
     button: number;
+    emitClickOnTap?: boolean;
     className?: string;
-  }> = ({ label, button, className = '' }) => (
-    <button
-      type="button"
-      onPointerDown={(e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        try {
-          (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
-        } catch {
-          // ignore
-        }
-        dispatchIframeMouseButton(iframeRef.current, button, true, virtualCursorRef.current);
-      }}
-      onPointerUp={(e) => {
-        e.preventDefault();
-        dispatchIframeMouseButton(iframeRef.current, button, false, virtualCursorRef.current);
-      }}
-      onPointerCancel={() => {
-        dispatchIframeMouseButton(iframeRef.current, button, false, virtualCursorRef.current);
-      }}
-      style={{ touchAction: 'none' }}
-      className={`select-none active:scale-95 transition-transform ${className}`}
-    >
-      {label}
-    </button>
-  );
+  }> = ({ label, button, emitClickOnTap = false, className = '' }) => {
+    const activePointerRef = useRef<number | null>(null);
+    const release = () => {
+      if (activePointerRef.current !== null) {
+        activePointerRef.current = null;
+        setTouchMouse(button, false, emitClickOnTap);
+      }
+    };
+    return (
+      <button
+        type="button"
+        onContextMenu={(e) => e.preventDefault()}
+        onPointerDown={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          if (activePointerRef.current !== null) return;
+          activePointerRef.current = e.pointerId;
+          try {
+            (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+          } catch {
+            // ignore
+          }
+          setTouchMouse(button, true, false);
+        }}
+        onPointerUp={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          release();
+        }}
+        onPointerCancel={release}
+        onLostPointerCapture={release}
+        style={{ touchAction: 'none' }}
+        className={`select-none active:scale-95 transition-transform ${className}`}
+      >
+        {label}
+      </button>
+    );
+  };
+
+  const handleScreenLookDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    if (lookPointerRef.current) return;
+    lookPointerRef.current = {
+      id: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      lastX: e.clientX,
+      lastY: e.clientY,
+      downAt: Date.now(),
+      moved: false,
+    };
+    try {
+      (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    } catch {
+      // ignore
+    }
+    sendResumeAudioToIframe(iframeRef.current);
+  };
+
+  const handleScreenLookMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const ptr = lookPointerRef.current;
+    if (!ptr || ptr.id !== e.pointerId) return;
+    e.preventDefault();
+    if (!ptr.moved && Math.hypot(e.clientX - ptr.startX, e.clientY - ptr.startY) > 6) {
+      ptr.moved = true;
+    }
+    const mult = 1.4 * lookSpeedRef.current;
+    const dx = Math.round((e.clientX - ptr.lastX) * mult);
+    const dy = Math.round((e.clientY - ptr.lastY) * mult);
+    ptr.lastX = e.clientX;
+    ptr.lastY = e.clientY;
+    if (dx !== 0 || dy !== 0) {
+      dispatchIframeMouseMove(iframeRef.current, dx, dy, virtualCursorRef.current);
+    }
+  };
+
+  const handleScreenLookEnd = (e: React.PointerEvent<HTMLDivElement>) => {
+    const ptr = lookPointerRef.current;
+    if (!ptr || ptr.id !== e.pointerId) return;
+    lookPointerRef.current = null;
+    // Quick clean tap (without drag) on Mouse/EXE screen performs a single left click
+    if (preset === 'mouse' && !ptr.moved && Date.now() - ptr.downAt < 240) {
+      dispatchIframeMouseButton(iframeRef.current, 0, true, virtualCursorRef.current, {
+        emitClick: false,
+      });
+      window.setTimeout(() => {
+        dispatchIframeMouseButton(iframeRef.current, 0, false, virtualCursorRef.current, {
+          emitClick: true,
+        });
+      }, 24);
+    }
+  };
 
   return (
     <>
@@ -416,8 +578,24 @@ export const UniversalControlsOverlay: React.FC<UniversalControlsOverlayProps> =
           className="absolute inset-0 z-20 pointer-events-none select-none flex flex-col justify-between p-3 sm:p-4"
           style={{ touchAction: 'none' }}
         >
+          {/* Full-screen Swipe-to-Turn / Mouse Trackpad background layer (Dual-Stick & Mouse/EXE) */}
+          {(preset === 'dual-stick' || preset === 'mouse') && (
+            <div
+              data-testid="screen-look-surface"
+              onPointerDown={handleScreenLookDown}
+              onPointerMove={handleScreenLookMove}
+              onPointerUp={handleScreenLookEnd}
+              onPointerCancel={handleScreenLookEnd}
+              onLostPointerCapture={handleScreenLookEnd}
+              onContextMenu={(e) => e.preventDefault()}
+              style={{ touchAction: 'none' }}
+              className="absolute inset-0 z-0 pointer-events-auto bg-transparent"
+              aria-label="Touch screen drag to look or move cursor"
+            />
+          )}
+
           {/* Top Compact Controls Bar */}
-          <div className="flex flex-wrap items-center gap-1.5 pointer-events-auto max-w-[calc(100%-6.5rem)]">
+          <div className="relative z-10 flex flex-wrap items-center gap-1.5 pointer-events-auto max-w-[calc(100%-6.5rem)]">
             <button
               type="button"
               onClick={() => setSettingsOpen((v) => !v)}
@@ -448,7 +626,7 @@ export const UniversalControlsOverlay: React.FC<UniversalControlsOverlayProps> =
               <button
                 type="button"
                 onClick={() => setGamepadMode((m) => (m === 'hybrid' ? 'native' : 'hybrid'))}
-                title="Switch between Hybrid (works in every game) and Native controller input"
+                title="Switch between Hybrid (Left Stick Move + Right Stick Look + R2 Shoot) and Native input"
                 className="h-8 px-2.5 rounded-full bg-emerald-950/85 border border-emerald-400/45 text-[11px] font-semibold text-emerald-200 backdrop-blur-md flex items-center gap-1.5"
               >
                 <span className="w-2 h-2 rounded-full bg-emerald-400 shrink-0" />
@@ -471,7 +649,7 @@ export const UniversalControlsOverlay: React.FC<UniversalControlsOverlayProps> =
                       preset === id ? 'bg-indigo-600 text-white' : 'bg-white/10 text-slate-300'
                     }`}
                   >
-                    {id === 'dpad' ? 'Arcade Pad' : id === 'dual-stick' ? 'Dual-Stick FPS/3D' : 'Trackpad / EXE'}
+                    {id === 'dpad' ? 'Arcade Pad' : id === 'dual-stick' ? 'Dual-Stick FPS/3D' : 'Mouse / EXE'}
                   </button>
                 ))}
 
@@ -489,6 +667,24 @@ export const UniversalControlsOverlay: React.FC<UniversalControlsOverlayProps> =
                   </button>
                 ))}
 
+                <span className="text-slate-400 font-semibold px-1 ml-1">Turn Speed:</span>
+                {[
+                  { label: '0.8x', val: 0.8 },
+                  { label: '1.2x', val: 1.2 },
+                  { label: '1.8x', val: 1.8 },
+                ].map((opt) => (
+                  <button
+                    key={opt.label}
+                    type="button"
+                    onClick={() => setLookSpeed(opt.val)}
+                    className={`h-7 px-2 rounded-lg font-bold ${
+                      lookSpeed === opt.val ? 'bg-indigo-600 text-white' : 'bg-white/10 text-slate-300'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+
                 <span className="text-slate-400 font-semibold px-1 ml-1">Bluetooth:</span>
                 <button
                   type="button"
@@ -496,7 +692,7 @@ export const UniversalControlsOverlay: React.FC<UniversalControlsOverlayProps> =
                   className="h-7 px-2.5 rounded-lg bg-white/10 text-slate-200 font-semibold"
                 >
                   {gamepadMode === 'hybrid'
-                    ? 'Hybrid (Controller -> Keys + Native)'
+                    ? 'Hybrid (L-Stick Move • R-Stick Turn • R2 Shoot)'
                     : 'Native Pass-Through Only'}
                 </button>
               </div>
@@ -504,86 +700,75 @@ export const UniversalControlsOverlay: React.FC<UniversalControlsOverlayProps> =
           </div>
 
           {/* Bottom Interactive Controls Layer */}
-          <div className="flex items-end justify-between gap-4 pb-[max(0.25rem,env(safe-area-inset-bottom))]">
-            {/* Left Side: Smooth Multi-Touch Analog Thumbstick */}
-            {preset !== 'mouse' ? (
-              <div className="flex flex-col items-center gap-2 pointer-events-auto">
-                <div
-                  ref={stickBaseRef}
-                  onPointerDown={(e) => {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    stickPointerIdRef.current = e.pointerId;
-                    try {
-                      (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
-                    } catch {
-                      // ignore
-                    }
-                    applyStickDelta(e.clientX, e.clientY);
-                  }}
-                  onPointerMove={(e) => {
-                    if (stickPointerIdRef.current !== e.pointerId) return;
-                    e.preventDefault();
-                    applyStickDelta(e.clientX, e.clientY);
-                  }}
-                  onPointerUp={(e) => {
-                    if (stickPointerIdRef.current === e.pointerId) releaseStick();
-                  }}
-                  onPointerCancel={(e) => {
-                    if (stickPointerIdRef.current === e.pointerId) releaseStick();
-                  }}
-                  style={{ touchAction: 'none' }}
-                  className="relative w-32 h-32 sm:w-36 sm:h-36 rounded-full bg-black/45 border-2 border-white/25 backdrop-blur-sm flex items-center justify-center shadow-xl"
-                >
-                  <span className="absolute top-2 text-[10px] font-bold text-white/45 pointer-events-none">
-                    {moveScheme === 'wasd' ? 'W' : '▲'}
-                  </span>
-                  <span className="absolute bottom-2 text-[10px] font-bold text-white/45 pointer-events-none">
-                    {moveScheme === 'wasd' ? 'S' : '▼'}
-                  </span>
-                  <span className="absolute left-2.5 text-[10px] font-bold text-white/45 pointer-events-none">
-                    {moveScheme === 'wasd' ? 'A' : '◀'}
-                  </span>
-                  <span className="absolute right-2.5 text-[10px] font-bold text-white/45 pointer-events-none">
-                    {moveScheme === 'wasd' ? 'D' : '▶'}
-                  </span>
-                  <div
-                    style={{
-                      transform: `translate3d(${stickOffset.x}px, ${stickOffset.y}px, 0)`,
-                    }}
-                    className="w-14 h-14 rounded-full bg-white/30 border-2 border-white/70 shadow-lg pointer-events-none"
-                  />
-                </div>
-              </div>
-            ) : (
-              /* Mouse/EXE mode left utility cluster */
-              <div className="flex flex-col gap-2 pointer-events-auto">
-                <div className="flex items-center gap-2">
+          <div className="relative z-10 flex items-end justify-between gap-4 pb-[max(0.25rem,env(safe-area-inset-bottom))]">
+            {/* Left Side: Always-On Smooth Multi-Touch Analog Movement Joystick */}
+            <div className="flex flex-col items-start gap-2 pointer-events-auto">
+              {preset === 'mouse' && (
+                <div className="flex items-center gap-1.5">
                   <TouchKeyButton
                     label="ESC"
                     binding={KEY_DEFS.Escape}
-                    className="h-10 px-3.5 rounded-xl bg-black/65 border border-white/25 text-xs font-bold text-white backdrop-blur-sm"
+                    className="h-8 px-2.5 rounded-lg bg-black/65 border border-white/25 text-[10px] font-bold text-white backdrop-blur-sm"
                   />
                   <TouchKeyButton
                     label="ENTER"
                     binding={KEY_DEFS.Enter}
-                    className="h-10 px-3.5 rounded-xl bg-indigo-600/80 border border-indigo-400/50 text-xs font-bold text-white backdrop-blur-sm"
+                    className="h-8 px-2.5 rounded-lg bg-indigo-600/80 border border-indigo-400/50 text-[10px] font-bold text-white backdrop-blur-sm"
                   />
                 </div>
-                <div className="flex items-center gap-2">
-                  <TouchMouseButton
-                    label="Left Click"
-                    button={0}
-                    className="h-12 px-4 rounded-xl bg-white/20 border border-white/35 text-xs font-bold text-white backdrop-blur-sm"
-                  />
-                  <TouchMouseButton
-                    label="Right Click"
-                    button={2}
-                    className="h-12 px-4 rounded-xl bg-black/65 border border-white/25 text-xs font-bold text-white backdrop-blur-sm"
-                  />
-                </div>
+              )}
+              <div
+                ref={stickBaseRef}
+                data-testid="touch-left-joystick"
+                onPointerDown={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  stickPointerIdRef.current = e.pointerId;
+                  try {
+                    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+                  } catch {
+                    // ignore
+                  }
+                  applyStickDelta(e.clientX, e.clientY);
+                }}
+                onPointerMove={(e) => {
+                  if (stickPointerIdRef.current !== e.pointerId) return;
+                  e.preventDefault();
+                  e.stopPropagation();
+                  applyStickDelta(e.clientX, e.clientY);
+                }}
+                onPointerUp={(e) => {
+                  e.stopPropagation();
+                  if (stickPointerIdRef.current === e.pointerId) releaseStick();
+                }}
+                onPointerCancel={(e) => {
+                  e.stopPropagation();
+                  if (stickPointerIdRef.current === e.pointerId) releaseStick();
+                }}
+                onLostPointerCapture={() => releaseStick()}
+                style={{ touchAction: 'none' }}
+                className="relative w-32 h-32 sm:w-36 sm:h-36 rounded-full bg-black/45 border-2 border-white/25 backdrop-blur-sm flex items-center justify-center shadow-xl"
+              >
+                <span className="absolute top-2 text-[10px] font-bold text-white/45 pointer-events-none">
+                  {moveScheme === 'wasd' ? 'W' : '▲'}
+                </span>
+                <span className="absolute bottom-2 text-[10px] font-bold text-white/45 pointer-events-none">
+                  {moveScheme === 'wasd' ? 'S' : '▼'}
+                </span>
+                <span className="absolute left-2.5 text-[10px] font-bold text-white/45 pointer-events-none">
+                  {moveScheme === 'wasd' ? 'A' : '◀'}
+                </span>
+                <span className="absolute right-2.5 text-[10px] font-bold text-white/45 pointer-events-none">
+                  {moveScheme === 'wasd' ? 'D' : '▶'}
+                </span>
+                <div
+                  style={{
+                    transform: `translate3d(${stickOffset.x}px, ${stickOffset.y}px, 0)`,
+                  }}
+                  className="w-14 h-14 rounded-full bg-white/30 border-2 border-white/70 shadow-lg pointer-events-none"
+                />
               </div>
-            )}
+            </div>
 
             {/* Center Slim Menu Buttons */}
             <div className="hidden sm:flex items-center gap-2 pointer-events-auto mb-1">
@@ -665,78 +850,53 @@ export const UniversalControlsOverlay: React.FC<UniversalControlsOverlayProps> =
                 </div>
                 <div className="flex items-center gap-2">
                   <TouchMouseButton
+                    label="AIM"
+                    button={2}
+                    className="w-12 h-12 rounded-full bg-black/65 border border-white/30 text-[11px] font-extrabold text-white backdrop-blur-sm"
+                  />
+                  <TouchMouseButton
                     label="FIRE"
                     button={0}
-                    className="w-14 h-14 rounded-full bg-rose-600/65 border-2 border-rose-300/80 text-xs font-extrabold text-white backdrop-blur-sm shadow-lg"
+                    className="w-16 h-16 rounded-full bg-rose-600/70 border-2 border-rose-300/85 text-xs font-extrabold text-white backdrop-blur-sm shadow-lg"
                   />
-                  <div
-                    onPointerDown={(e) => {
-                      e.preventDefault();
-                      e.stopPropagation();
-                      lookPointerRef.current = { id: e.pointerId, lastX: e.clientX, lastY: e.clientY };
-                      try {
-                        (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
-                      } catch {
-                        // ignore
-                      }
-                    }}
-                    onPointerMove={(e) => {
-                      if (!lookPointerRef.current || lookPointerRef.current.id !== e.pointerId) return;
-                      e.preventDefault();
-                      const dx = Math.round((e.clientX - lookPointerRef.current.lastX) * 1.45);
-                      const dy = Math.round((e.clientY - lookPointerRef.current.lastY) * 1.45);
-                      lookPointerRef.current.lastX = e.clientX;
-                      lookPointerRef.current.lastY = e.clientY;
-                      dispatchIframeMouseMove(iframeRef.current, dx, dy, virtualCursorRef.current);
-                    }}
-                    onPointerUp={(e) => {
-                      if (lookPointerRef.current?.id === e.pointerId) lookPointerRef.current = null;
-                    }}
-                    onPointerCancel={(e) => {
-                      if (lookPointerRef.current?.id === e.pointerId) lookPointerRef.current = null;
-                    }}
-                    style={{ touchAction: 'none' }}
-                    className="w-28 h-28 rounded-2xl bg-black/45 border-2 border-white/25 backdrop-blur-sm flex items-center justify-center text-[11px] font-bold text-white/70 shadow-xl"
-                  >
-                    AIM PAD
-                  </div>
                 </div>
+                <span className="text-[10px] font-semibold text-white/50 pr-1 pointer-events-none">
+                  Swipe screen to turn
+                </span>
               </div>
             )}
 
             {preset === 'mouse' && (
-              <div
-                onPointerDown={(e) => {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  lookPointerRef.current = { id: e.pointerId, lastX: e.clientX, lastY: e.clientY };
-                  try {
-                    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
-                  } catch {
-                    // ignore
-                  }
-                }}
-                onPointerMove={(e) => {
-                  if (!lookPointerRef.current || lookPointerRef.current.id !== e.pointerId) return;
-                  e.preventDefault();
-                  const dx = Math.round((e.clientX - lookPointerRef.current.lastX) * 1.35);
-                  const dy = Math.round((e.clientY - lookPointerRef.current.lastY) * 1.35);
-                  lookPointerRef.current.lastX = e.clientX;
-                  lookPointerRef.current.lastY = e.clientY;
-                  dispatchIframeMouseMove(iframeRef.current, dx, dy, virtualCursorRef.current);
-                }}
-                onPointerUp={(e) => {
-                  if (lookPointerRef.current?.id === e.pointerId) lookPointerRef.current = null;
-                }}
-                onPointerCancel={(e) => {
-                  if (lookPointerRef.current?.id === e.pointerId) lookPointerRef.current = null;
-                }}
-                style={{ touchAction: 'none' }}
-                className="pointer-events-auto w-44 h-32 rounded-2xl bg-black/55 border-2 border-white/25 backdrop-blur-sm flex flex-col items-center justify-center gap-1 text-white/75 shadow-xl"
-              >
-                <MousePointer2 className="w-5 h-5 text-indigo-300" />
-                <span className="text-[11px] font-bold">Touch Trackpad</span>
-                <span className="text-[10px] text-white/50">Drag to move EXE cursor</span>
+              <div className="pointer-events-auto flex flex-col items-end gap-2">
+                <div className="flex items-center gap-1.5">
+                  <TouchKeyButton
+                    label="SHIFT"
+                    binding={KEY_DEFS.ShiftLeft}
+                    className="h-9 px-3 rounded-full bg-black/65 border border-white/25 text-[10px] font-bold text-white backdrop-blur-sm"
+                  />
+                  <TouchKeyButton
+                    label="SPACE"
+                    binding={KEY_DEFS.Space}
+                    className="h-9 px-3 rounded-full bg-emerald-600/75 border border-emerald-300/70 text-[10px] font-bold text-white backdrop-blur-sm"
+                  />
+                </div>
+                <div className="flex items-center gap-2">
+                  <TouchMouseButton
+                    label="Right Click"
+                    button={2}
+                    className="h-12 px-3.5 rounded-xl bg-black/70 border border-white/30 text-xs font-bold text-white backdrop-blur-sm"
+                  />
+                  <TouchMouseButton
+                    label="Left Click"
+                    button={0}
+                    emitClickOnTap
+                    className="h-14 px-5 rounded-xl bg-indigo-600/80 border-2 border-indigo-300/80 text-xs font-extrabold text-white backdrop-blur-sm shadow-lg"
+                  />
+                </div>
+                <div className="flex items-center gap-1 text-[10px] font-semibold text-white/55 pr-1 pointer-events-none">
+                  <MousePointer2 className="w-3 h-3 text-indigo-300" />
+                  <span>Swipe screen to look / move cursor</span>
+                </div>
               </div>
             )}
           </div>

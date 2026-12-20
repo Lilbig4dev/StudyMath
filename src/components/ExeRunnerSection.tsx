@@ -824,8 +824,8 @@ export const ExeRunnerSection: React.FC<ExeRunnerSectionProps> = ({
             <UniversalControlsOverlay
               iframeRef={iframeRef}
               isFullscreen={isFullscreen}
-              defaultPreset={activeRunner === 'boxedwine64' ? 'mouse' : 'dpad'}
-              defaultMoveScheme={activeRunner === 'boxedwine64' ? 'arrows' : 'wasd'}
+              defaultPreset={activeRunner === 'boxedwine64' ? 'mouse' : 'dual-stick'}
+              defaultMoveScheme="wasd"
               showPanel={showControls}
               onTogglePanel={() => setShowControls((v) => !v)}
             />

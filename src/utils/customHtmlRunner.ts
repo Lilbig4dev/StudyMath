@@ -100,6 +100,41 @@ export function prepareEmbeddedHtml(rawHtml: string, options: PreparedHtmlOption
 if(typeof window.maeExportApis_!=="function"){window.maeExportApis_=function(){};}
 try{if(window.parent&&window.parent!==window&&typeof window.parent.maeExportApis_!=="function"){window.parent.maeExportApis_=function(){};}}catch(e){}
 function focusGame(){try{window.focus();}catch(e){}}
+try{
+  var __htmlAudioCtxs=[];
+  var __OrigHtmlAC=window.AudioContext||window.webkitAudioContext;
+  var __resumeHtmlAudio=function(){
+    for(var i=0;i<__htmlAudioCtxs.length;i++){
+      var c=__htmlAudioCtxs[i];
+      if(c&&(c.state==="suspended"||c.state==="interrupted")){
+        try{c.resume().catch(function(){});}catch(e){}
+      }
+    }
+  };
+  if(__OrigHtmlAC){
+    var __PatchedHtmlAC=function(options){
+      var ctx=arguments.length>0?new __OrigHtmlAC(options):new __OrigHtmlAC();
+      __htmlAudioCtxs.push(ctx);
+      if(typeof ctx.addEventListener==="function"){
+        ctx.addEventListener("statechange",function(){
+          if(ctx.state==="suspended"||ctx.state==="interrupted"){try{ctx.resume().catch(function(){});}catch(e){}}
+        });
+      }
+      return ctx;
+    };
+    __PatchedHtmlAC.prototype=__OrigHtmlAC.prototype;
+    try{Object.setPrototypeOf(__PatchedHtmlAC,__OrigHtmlAC);}catch(e){}
+    window.AudioContext=window.webkitAudioContext=__PatchedHtmlAC;
+  }
+  window.addEventListener("pointerdown",__resumeHtmlAudio,{capture:true,passive:true});
+  window.addEventListener("gamepadconnected",function(){__resumeHtmlAudio();setTimeout(__resumeHtmlAudio,150);});
+  if(navigator.mediaDevices&&typeof navigator.mediaDevices.addEventListener==="function"){
+    navigator.mediaDevices.addEventListener("devicechange",__resumeHtmlAudio);
+  }
+  window.addEventListener("message",function(ev){
+    if(ev.data&&typeof ev.data==="object"&&ev.data.type==="studymath:resume-audio"){__resumeHtmlAudio();}
+  });
+}catch(e){}
 window.addEventListener("pointerdown",focusGame,{passive:true});
 window.addEventListener("touchstart",focusGame,{passive:true});
 window.addEventListener("load",focusGame);

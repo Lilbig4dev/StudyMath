@@ -72,26 +72,46 @@ export function detectTouchDevice(): boolean {
   return coarse || touchPoints;
 }
 
+export interface VirtualCursorState {
+  x: number;
+  y: number;
+  buttonsMask?: number;
+}
+
 /**
  * Maps a live W3C Standard Gamepad snapshot into zero-lag keyboard + mouse actions.
- * Works with Bluetooth Xbox, PlayStation, Switch, 8BitDo, Backbone, and iOS MFi pads.
+ * - Left Stick (axes 0,1) + D-Pad: Movement ONLY (WASD / Arrows)
+ * - Right Stick (axes 2,3): Camera Turn / Mouse Look ONLY (radial deadzone)
+ * - R2 / RT (button 7): Primary Shoot / Left Click (0) ONLY, with analog trigger hysteresis to prevent spam
+ * - L2 / LT (button 6) & R1 / RB (button 5): Aim / Right Click (2)
  */
 export function mapGamepadStateToActions(
   pad: GamepadLike,
-  options: { moveScheme?: MoveKeyScheme; deadzone?: number; lookSensitivity?: number } = {}
+  options: {
+    moveScheme?: MoveKeyScheme;
+    deadzone?: number;
+    lookSensitivity?: number;
+    prevHeldMouse?: ReadonlySet<number>;
+  } = {}
 ): GamepadActionSnapshot {
   const moveScheme = options.moveScheme ?? 'wasd';
-  const deadzone = options.deadzone ?? 0.2;
-  const lookSensitivity = options.lookSensitivity ?? 14;
+  const deadzone = options.deadzone ?? 0.22;
+  const lookSensitivity = options.lookSensitivity ?? 15;
+  const prevMouse = options.prevHeldMouse;
 
   const heldMap = new Map<string, KeyBinding>();
   const addKey = (k: KeyBinding) => {
     heldMap.set(k.code, k);
   };
 
-  const btn = (idx: number): boolean => {
+  const btn = (idx: number, wasHeld = false): boolean => {
     const b = pad.buttons[idx];
-    return Boolean(b && (b.pressed || (typeof b.value === 'number' && b.value > 0.35)));
+    if (!b) return false;
+    if (typeof b.value === 'number' && b.value > 0 && b.value < 1) {
+      // Hysteresis prevents analog trigger noise from flickering/spamming
+      return wasHeld ? b.value > 0.25 : b.value > 0.55;
+    }
+    return Boolean(b.pressed || (typeof b.value === 'number' && b.value >= 0.55));
   };
 
   const ax = (idx: number): number => {
@@ -104,7 +124,7 @@ export function mapGamepadStateToActions(
   const leftKey = moveScheme === 'wasd' ? KEY_DEFS.KeyA : KEY_DEFS.ArrowLeft;
   const rightKey = moveScheme === 'wasd' ? KEY_DEFS.KeyD : KEY_DEFS.ArrowRight;
 
-  // Left stick + D-Pad directional movement
+  // Left stick + D-Pad directional movement ONLY
   const lx = ax(0);
   const ly = ax(1);
   if (ly < -deadzone || btn(12)) addKey(upKey);
@@ -112,7 +132,7 @@ export function mapGamepadStateToActions(
   if (lx < -deadzone || btn(14)) addKey(leftKey);
   if (lx > deadzone || btn(15)) addKey(rightKey);
 
-  // If moving via WASD, also mirror D-Pad explicitly to Arrow keys when D-Pad is pressed cleanly
+  // Mirror D-Pad to Arrow keys when moving via WASD
   if (moveScheme === 'wasd') {
     if (btn(12)) addKey(KEY_DEFS.ArrowUp);
     if (btn(13)) addKey(KEY_DEFS.ArrowDown);
@@ -125,21 +145,29 @@ export function mapGamepadStateToActions(
   if (btn(1)) addKey(KEY_DEFS.KeyC);       // B / Circle -> Crouch / Cancel
   if (btn(2)) addKey(KEY_DEFS.KeyE);       // X / Square -> Use / Interact
   if (btn(3)) addKey(KEY_DEFS.KeyR);       // Y / Triangle -> Reload / Alt Action
-  if (btn(4)) addKey(KEY_DEFS.KeyQ);       // L1 / LB
-  if (btn(6) || btn(10)) addKey(KEY_DEFS.ShiftLeft); // L2 / L3 -> Sprint
+  if (btn(4)) addKey(KEY_DEFS.KeyQ);       // L1 / LB -> Prev / Quick Action
+  if (btn(10)) addKey(KEY_DEFS.ShiftLeft); // L3 -> Sprint
   if (btn(8)) addKey(KEY_DEFS.Tab);        // Select / Back -> Map / Scoreboard
   if (btn(9)) addKey(KEY_DEFS.Enter);      // Start / Options -> Enter / Menu
   if (btn(11)) addKey(KEY_DEFS.KeyF);      // R3 -> Melee / Vehicle
 
   const mouseButtons: number[] = [];
-  if (btn(7)) mouseButtons.push(0);        // R2 / RT -> Primary Fire / Left Click
-  if (btn(5)) mouseButtons.push(2);        // R1 / RB -> Aim / Right Click
+  const wasLmb = Boolean(prevMouse?.has(0));
+  const wasRmb = Boolean(prevMouse?.has(2));
+  if (btn(7, wasLmb)) mouseButtons.push(0);               // R2 / RT -> Shoot / Left Click ONLY
+  if (btn(6, wasRmb) || btn(5, wasRmb)) mouseButtons.push(2); // L2 / R1 -> Aim / Right Click
 
-  // Right stick look / mouse aim delta
+  // Right stick look / camera turn ONLY with circular radial deadzone
   const rx = ax(2);
   const ry = ax(3);
-  const lookDx = Math.abs(rx) > deadzone ? Math.round((rx - Math.sign(rx) * deadzone) * lookSensitivity) : 0;
-  const lookDy = Math.abs(ry) > deadzone ? Math.round((ry - Math.sign(ry) * deadzone) * lookSensitivity) : 0;
+  const rMag = Math.hypot(rx, ry);
+  let lookDx = 0;
+  let lookDy = 0;
+  if (rMag > deadzone) {
+    const scale = Math.min(1, (rMag - deadzone) / (1 - deadzone)) / rMag;
+    lookDx = Math.round(rx * scale * lookSensitivity);
+    lookDy = Math.round(ry * scale * lookSensitivity);
+  }
 
   return {
     heldKeys: Array.from(heldMap.values()),
@@ -203,7 +231,7 @@ export function dispatchIframeMouseMove(
   iframe: HTMLIFrameElement | null,
   dx: number,
   dy: number,
-  cursorState: { x: number; y: number }
+  cursorState: VirtualCursorState
 ): boolean {
   if (dx === 0 && dy === 0) return false;
   const target = resolveIframeGameTarget(iframe);
@@ -218,6 +246,26 @@ export function dispatchIframeMouseMove(
     }
     cursorState.x = Math.min(rect.left + w - 1, Math.max(rect.left, cursorState.x + dx));
     cursorState.y = Math.min(rect.top + h - 1, Math.max(rect.top, cursorState.y + dy));
+    const buttonsMask = cursorState.buttonsMask ?? 0;
+
+    const PointerCtor = (target.win as Window & { PointerEvent?: typeof PointerEvent }).PointerEvent;
+    if (typeof PointerCtor === 'function') {
+      target.el.dispatchEvent(
+        new PointerCtor('pointermove', {
+          bubbles: true,
+          cancelable: true,
+          view: target.win,
+          pointerId: 1,
+          pointerType: 'mouse',
+          isPrimary: true,
+          clientX: cursorState.x,
+          clientY: cursorState.y,
+          movementX: dx,
+          movementY: dy,
+          buttons: buttonsMask,
+        } as PointerEventInit)
+      );
+    }
 
     const MouseCtor = (target.win as Window & { MouseEvent: typeof MouseEvent }).MouseEvent || MouseEvent;
     const ev = new MouseCtor('mousemove', {
@@ -228,6 +276,7 @@ export function dispatchIframeMouseMove(
       clientY: cursorState.y,
       movementX: dx,
       movementY: dy,
+      buttons: buttonsMask,
     });
     target.el.dispatchEvent(ev);
     return true;
@@ -240,7 +289,8 @@ export function dispatchIframeMouseButton(
   iframe: HTMLIFrameElement | null,
   button: number,
   pressed: boolean,
-  cursorState: { x: number; y: number }
+  cursorState: VirtualCursorState,
+  options: { emitClick?: boolean } = {}
 ): boolean {
   const target = resolveIframeGameTarget(iframe);
   if (!target) return false;
@@ -251,24 +301,49 @@ export function dispatchIframeMouseButton(
     const clientX = cursorState.x > 0 ? cursorState.x : rect.left + w / 2;
     const clientY = cursorState.y > 0 ? cursorState.y : rect.top + h / 2;
 
+    const bit = button === 2 ? 2 : button === 1 ? 4 : 1;
+    const curMask = cursorState.buttonsMask ?? 0;
+    const nextMask = pressed ? (curMask | bit) : (curMask & ~bit);
+    cursorState.buttonsMask = nextMask;
+
+    const PointerCtor = (target.win as Window & { PointerEvent?: typeof PointerEvent }).PointerEvent;
+    if (typeof PointerCtor === 'function') {
+      target.el.dispatchEvent(
+        new PointerCtor(pressed ? 'pointerdown' : 'pointerup', {
+          bubbles: true,
+          cancelable: true,
+          view: target.win,
+          pointerId: 1,
+          pointerType: 'mouse',
+          isPrimary: true,
+          button,
+          buttons: nextMask,
+          clientX,
+          clientY,
+        } as PointerEventInit)
+      );
+    }
+
     const MouseCtor = (target.win as Window & { MouseEvent: typeof MouseEvent }).MouseEvent || MouseEvent;
-    const buttonsMask = pressed ? (button === 2 ? 2 : 1) : 0;
     const ev = new MouseCtor(pressed ? 'mousedown' : 'mouseup', {
       bubbles: true,
       cancelable: true,
       view: target.win,
       button,
-      buttons: buttonsMask,
+      buttons: nextMask,
       clientX,
       clientY,
     });
     target.el.dispatchEvent(ev);
-    if (!pressed && button === 0) {
+
+    // Emit 'click' strictly when explicitly requested for UI/EXE tap actions (never on FPS hold fire)
+    if (!pressed && button === 0 && options.emitClick) {
       const clickEv = new MouseCtor('click', {
         bubbles: true,
         cancelable: true,
         view: target.win,
         button: 0,
+        buttons: nextMask,
         clientX,
         clientY,
       });
@@ -284,6 +359,17 @@ export function sendPerfModeToIframe(iframe: HTMLIFrameElement | null, turbo: bo
   try {
     iframe?.contentWindow?.postMessage(
       { type: 'studymath:perf-mode', turbo },
+      '*'
+    );
+  } catch {
+    // ignore
+  }
+}
+
+export function sendResumeAudioToIframe(iframe: HTMLIFrameElement | null): void {
+  try {
+    iframe?.contentWindow?.postMessage(
+      { type: 'studymath:resume-audio' },
       '*'
     );
   } catch {

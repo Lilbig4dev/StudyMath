@@ -90,6 +90,56 @@ export function buildDosExePlayerHtml(): string {
       var statusSub = document.getElementById('status-sub');
       var dosEl = document.getElementById('dos');
 
+      // Preserve AudioContext options/prototype & prevent audio muting when Bluetooth controllers connect
+      try {
+        var __dosAudioContexts = [];
+        var __OrigDosAC = window.AudioContext || window.webkitAudioContext;
+        var __resumeDosAudio = function () {
+          for (var i = 0; i < __dosAudioContexts.length; i++) {
+            var ac = __dosAudioContexts[i];
+            if (ac && (ac.state === 'suspended' || ac.state === 'interrupted')) {
+              try { ac.resume().catch(function () {}); } catch (e) {}
+            }
+          }
+        };
+        if (__OrigDosAC) {
+          var __PatchedDosAC = function (options) {
+            var ctx = arguments.length > 0 ? new __OrigDosAC(options) : new __OrigDosAC();
+            __dosAudioContexts.push(ctx);
+            if (typeof ctx.addEventListener === 'function') {
+              ctx.addEventListener('statechange', function () {
+                if (ctx.state === 'suspended' || ctx.state === 'interrupted') {
+                  try { ctx.resume().catch(function () {}); } catch (e) {}
+                }
+              });
+            }
+            return ctx;
+          };
+          __PatchedDosAC.prototype = __OrigDosAC.prototype;
+          try { Object.setPrototypeOf(__PatchedDosAC, __OrigDosAC); } catch (e) {}
+          window.AudioContext = window.webkitAudioContext = __PatchedDosAC;
+        }
+        window.addEventListener('pointerdown', __resumeDosAudio, { capture: true, passive: true });
+        window.addEventListener('touchstart', __resumeDosAudio, { capture: true, passive: true });
+        window.addEventListener('keydown', __resumeDosAudio, { capture: true, passive: true });
+        window.addEventListener('gamepadconnected', function () {
+          __resumeDosAudio();
+          setTimeout(__resumeDosAudio, 120);
+          setTimeout(__resumeDosAudio, 500);
+        });
+        if (navigator.mediaDevices && typeof navigator.mediaDevices.addEventListener === 'function') {
+          navigator.mediaDevices.addEventListener('devicechange', function () {
+            __resumeDosAudio();
+            setTimeout(__resumeDosAudio, 150);
+          });
+        }
+        window.addEventListener('message', function (ev) {
+          if (ev.data && typeof ev.data === 'object' && ev.data.type === 'studymath:resume-audio') {
+            __resumeDosAudio();
+          }
+        });
+      } catch (e) {}
+
       function notify(payload) {
         try {
           if (window.parent && window.parent !== window) {

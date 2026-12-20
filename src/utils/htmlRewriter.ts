@@ -383,40 +383,60 @@ try {
 try {
   var audioContexts = [];
   var OrigAudioContext = window.AudioContext || window.webkitAudioContext;
-  if (OrigAudioContext) {
-    window.AudioContext = window.webkitAudioContext = function() {
-      var ctx = new OrigAudioContext();
-      audioContexts.push(ctx);
-      if (ctx.state === 'suspended') {
-        var resumeOnGesture = function() {
-          ctx.resume().catch(function(){});
-          window.removeEventListener('click', resumeOnGesture);
-          window.removeEventListener('keydown', resumeOnGesture);
-          window.removeEventListener('touchstart', resumeOnGesture);
-        };
-        window.addEventListener('click', resumeOnGesture, { once: true });
-        window.addEventListener('keydown', resumeOnGesture, { once: true });
-        window.addEventListener('touchstart', resumeOnGesture, { once: true });
-      }
-      return ctx;
-    };
-  }
   var resumeAllAudio = function() {
     for (var i = 0; i < audioContexts.length; i++) {
-      if (audioContexts[i].state === 'suspended') {
-        audioContexts[i].resume().catch(function(){});
+      var actx = audioContexts[i];
+      if (actx && (actx.state === 'suspended' || actx.state === 'interrupted')) {
+        try { actx.resume().catch(function(){}); } catch(e) {}
       }
     }
     var mediaElements = document.querySelectorAll('audio, video');
     for (var m = 0; m < mediaElements.length; m++) {
-      if (mediaElements[m].paused) {
-        mediaElements[m].play().catch(function(){});
+      if (mediaElements[m].paused && mediaElements[m].autoplay) {
+        try { mediaElements[m].play().catch(function(){}); } catch(e) {}
       }
     }
   };
-  window.addEventListener('click', resumeAllAudio);
-  window.addEventListener('keydown', resumeAllAudio);
-  window.addEventListener('touchstart', resumeAllAudio);
+  if (OrigAudioContext) {
+    var PatchedAudioContext = function(options) {
+      var ctx = arguments.length > 0 ? new OrigAudioContext(options) : new OrigAudioContext();
+      audioContexts.push(ctx);
+      if (typeof ctx.addEventListener === 'function') {
+        ctx.addEventListener('statechange', function() {
+          if (ctx.state === 'suspended' || ctx.state === 'interrupted') {
+            try { ctx.resume().catch(function(){}); } catch(e) {}
+          }
+        });
+      }
+      if (ctx.state === 'suspended' || ctx.state === 'interrupted') {
+        try { ctx.resume().catch(function(){}); } catch(e) {}
+      }
+      return ctx;
+    };
+    PatchedAudioContext.prototype = OrigAudioContext.prototype;
+    try { Object.setPrototypeOf(PatchedAudioContext, OrigAudioContext); } catch(e) {}
+    window.AudioContext = window.webkitAudioContext = PatchedAudioContext;
+  }
+  window.addEventListener('click', resumeAllAudio, { capture: true, passive: true });
+  window.addEventListener('pointerdown', resumeAllAudio, { capture: true, passive: true });
+  window.addEventListener('keydown', resumeAllAudio, { capture: true, passive: true });
+  window.addEventListener('touchstart', resumeAllAudio, { capture: true, passive: true });
+  window.addEventListener('gamepadconnected', function() {
+    resumeAllAudio();
+    setTimeout(resumeAllAudio, 120);
+    setTimeout(resumeAllAudio, 500);
+  });
+  if (navigator.mediaDevices && typeof navigator.mediaDevices.addEventListener === 'function') {
+    navigator.mediaDevices.addEventListener('devicechange', function() {
+      resumeAllAudio();
+      setTimeout(resumeAllAudio, 150);
+    });
+  }
+  window.addEventListener('message', function(ev) {
+    if (ev.data && typeof ev.data === 'object' && ev.data.type === 'studymath:resume-audio') {
+      resumeAllAudio();
+    }
+  });
 } catch(e) {}
 try {
   var realDprDesc = Object.getOwnPropertyDescriptor(window, 'devicePixelRatio');

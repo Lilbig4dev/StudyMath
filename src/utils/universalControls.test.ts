@@ -49,4 +49,39 @@ describe('universalControls', () => {
     assert.ok(activeSnap.lookDx > 0);
     assert.equal(activeSnap.lookDy, 0);
   });
+
+  it('prevents R2 trigger chatter via hysteresis and isolates Left Stick (move) from Right Stick (turn)', () => {
+    const padWithLightNoise = {
+      id: 'PS5 DualSense',
+      connected: true,
+      axes: [0.95, 0.0, 0.0, 0.0], // Left stick pushed right -> KeyD ONLY, zero lookDx
+      buttons: Array.from({ length: 16 }, (_, idx) =>
+        idx === 7 ? { pressed: false, value: 0.4 } : { pressed: false, value: 0 }
+      ),
+    };
+
+    // Fresh trigger below 0.55 must NOT fire (prevents accidental/noisy shoot spam)
+    const snapIdle = mapGamepadStateToActions(padWithLightNoise);
+    assert.deepEqual(snapIdle.mouseButtons, []);
+    assert.deepEqual(snapIdle.heldKeys.map((k) => k.code), ['KeyD']);
+    assert.equal(snapIdle.lookDx, 0);
+    assert.equal(snapIdle.lookDy, 0);
+
+    // Trigger already held at 0.4 remains smoothly held until dropping below 0.25
+    const snapHeld = mapGamepadStateToActions(padWithLightNoise, {
+      prevHeldMouse: new Set([0]),
+    });
+    assert.deepEqual(snapHeld.mouseButtons, [0]);
+
+    // Right stick ONLY turns camera, zero movement keys
+    const rightStickOnly = mapGamepadStateToActions({
+      id: 'PS5 DualSense',
+      connected: true,
+      axes: [0, 0, -0.85, 0.65],
+      buttons: Array.from({ length: 16 }, () => ({ pressed: false, value: 0 })),
+    });
+    assert.equal(rightStickOnly.heldKeys.length, 0);
+    assert.ok(rightStickOnly.lookDx < 0);
+    assert.ok(rightStickOnly.lookDy > 0);
+  });
 });
