@@ -427,10 +427,16 @@ async function startServer() {
     return parseCookie(req.headers.cookie, SESSION_COOKIE);
   };
 
+  const isHttpsRequest = (req: express.Request): boolean => {
+    const forwardedProto = String(req.headers['x-forwarded-proto'] || '')
+      .split(',')[0]
+      .trim()
+      .toLowerCase();
+    return Boolean(req.secure || req.protocol === 'https' || forwardedProto === 'https');
+  };
+
   const setSessionCookie = (req: express.Request, res: express.Response, token: string) => {
-    const forwardedProto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim();
-    const isHttps = req.secure || req.protocol === 'https' || forwardedProto === 'https';
-    if (isHttps) {
+    if (isHttpsRequest(req)) {
       res.setHeader(
         'Set-Cookie',
         `${SESSION_COOKIE}=${encodeURIComponent(token)}; Path=/; Max-Age=${30 * 24 * 3600}; HttpOnly; Secure; SameSite=None; Partitioned`
@@ -444,9 +450,7 @@ async function startServer() {
   };
 
   const clearSessionCookie = (req: express.Request, res: express.Response) => {
-    const forwardedProto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim();
-    const isHttps = req.secure || forwardedProto === 'https';
-    if (isHttps) {
+    if (isHttpsRequest(req)) {
       res.setHeader(
         'Set-Cookie',
         `${SESSION_COOKIE}=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=None; Partitioned`
@@ -550,10 +554,15 @@ async function startServer() {
   });
 
   app.get('/api/auth/me', noStorePrivate, (req, res) => {
-    const user = getAuthedUser(req);
+    const token = extractSessionToken(req);
+    const user = authStore.verifySession(token);
+    if (user && token) {
+      setSessionCookie(req, res, token);
+    }
     res.json({
       authenticated: Boolean(user),
       user,
+      token: user ? token : null,
       ownerClaimed: authStore.isOwnerClaimed(),
       ownerEnvConfigured: authStore.isOwnerEnvConfigured(),
       onlineCount: presenceWs.getOnlineCount(),
