@@ -324,17 +324,16 @@ export const GamePlayerModal: React.FC<GamePlayerModalProps> = ({
       )}
 
       {/* Full-Bleed Imported Game Stage */}
-      <div className="relative flex-1 bg-black overflow-hidden">
+      <div className="relative z-0 flex-1 bg-black overflow-hidden">
         {isFullscreen && (
           <button
             type="button"
             onClick={handleToggleFullscreen}
             title="Exit fullscreen"
             aria-label="Exit fullscreen"
-            className="absolute top-[max(0.75rem,env(safe-area-inset-top))] right-[max(0.75rem,env(safe-area-inset-right))] z-[9999] pointer-events-auto h-9 px-3.5 rounded-full bg-black/80 hover:bg-black active:bg-neutral-900 text-white border border-white/25 backdrop-blur-md shadow-xl flex items-center gap-1.5 text-xs font-bold transition-colors"
+            className="fixed top-[max(0.75rem,env(safe-area-inset-top))] right-[max(0.75rem,env(safe-area-inset-right))] z-[9999] pointer-events-auto w-10 h-10 rounded-full bg-black/80 hover:bg-black active:bg-neutral-900 text-white border border-white/35 backdrop-blur-md shadow-2xl flex items-center justify-center transition-colors"
           >
-            <X className="w-4 h-4" />
-            <span>Exit</span>
+            <X className="w-5 h-5" />
           </button>
         )}
 

@@ -691,15 +691,74 @@ export function rewriteGameHtml(html: string, source: GameSourceId): string {
     const bwHelper = `<script data-studymath-bw64="1">(function(){
 var notified=false;
 var rangeWarned=false;
+function notifyParent(type){
+  try{
+    if(window.parent&&window.parent!==window){
+      window.parent.postMessage({type:type},window.location.origin);
+      return true;
+    }
+  }catch(e){}
+  return false;
+}
 function notifyRangeFailed(){
   if(rangeWarned)return;
   rangeWarned=true;
-  try{
-    if(window.parent&&window.parent!==window){
-      window.parent.postMessage({type:"studymath:bw64-range-failed"},window.location.origin);
-    }
-  }catch(e){}
+  notifyParent("studymath:bw64-range-failed");
 }
+// Intercept inner fullscreen requests (e.g. Boxedwine64's Fullscreen button) so the parent X exit button always stays visible
+var origReqFs=Element.prototype.requestFullscreen;
+var origWebkitReqFs=Element.prototype.webkitRequestFullscreen;
+function ensureLocalExitBtn(){
+  var btn=document.getElementById("__studymath_fs_x");
+  if(!btn){
+    btn=document.createElement("button");
+    btn.id="__studymath_fs_x";
+    btn.type="button";
+    btn.setAttribute("aria-label","Exit fullscreen");
+    btn.title="Exit fullscreen";
+    btn.textContent="\\u2715";
+    btn.style.cssText="position:fixed;top:max(12px,env(safe-area-inset-top));right:max(12px,env(safe-area-inset-right));z-index:2147483647;width:40px;height:40px;border-radius:9999px;border:1px solid rgba(255,255,255,0.4);background:rgba(0,0,0,0.82);color:#fff;font-size:18px;font-weight:700;display:flex;align-items:center;justify-content:center;cursor:pointer;box-shadow:0 8px 24px rgba(0,0,0,0.6);backdrop-filter:blur(8px);";
+    btn.addEventListener("click",function(e){
+      e.preventDefault();
+      e.stopPropagation();
+      try{
+        if(document.fullscreenElement&&document.exitFullscreen)document.exitFullscreen();
+        else if(document.webkitFullscreenElement&&document.webkitExitFullscreen)document.webkitExitFullscreen();
+      }catch(err){}
+      notifyParent("studymath:exit-fullscreen");
+    });
+    (document.body||document.documentElement).appendChild(btn);
+  }
+  btn.style.display="flex";
+}
+function hideLocalExitBtn(){
+  var btn=document.getElementById("__studymath_fs_x");
+  if(btn)btn.style.display="none";
+}
+if(typeof origReqFs==="function"){
+  Element.prototype.requestFullscreen=function(opts){
+    if(notifyParent("studymath:request-fullscreen")){
+      return Promise.resolve();
+    }
+    var target=(this&&this.tagName==="CANVAS")?document.documentElement:this;
+    return origReqFs.call(target,opts);
+  };
+}
+if(typeof origWebkitReqFs==="function"){
+  Element.prototype.webkitRequestFullscreen=function(){
+    if(notifyParent("studymath:request-fullscreen")){
+      return;
+    }
+    var target=(this&&this.tagName==="CANVAS")?document.documentElement:this;
+    return origWebkitReqFs.apply(target,arguments);
+  };
+}
+function onInnerFsChange(){
+  var fsEl=document.fullscreenElement||document.webkitFullscreenElement;
+  if(fsEl){ensureLocalExitBtn();}else{hideLocalExitBtn();}
+}
+document.addEventListener("fullscreenchange",onInnerFsChange);
+document.addEventListener("webkitfullscreenchange",onInnerFsChange);
 var origErr=console.error;
 console.error=function(){
   try{
@@ -727,9 +786,7 @@ var timer=setInterval(function(){
       try{ready=window.Module.ccall("bw64_session_ready","number",[],[]);}catch(e){}
       if(ready===1&&!notified){
         notified=true;
-        if(window.parent&&window.parent!==window){
-          window.parent.postMessage({type:"studymath:bw64-ready"},window.location.origin);
-        }
+        notifyParent("studymath:bw64-ready");
       }
     }
   }catch(e){}

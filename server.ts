@@ -404,16 +404,16 @@ async function startServer() {
 
   const setSessionCookie = (req: express.Request, res: express.Response, token: string) => {
     const forwardedProto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim();
-    const isHttps = req.secure || forwardedProto === 'https';
+    const isHttps = req.secure || req.protocol === 'https' || forwardedProto === 'https';
     if (isHttps) {
       res.setHeader(
         'Set-Cookie',
-        `${SESSION_COOKIE}=${encodeURIComponent(token)}; Path=/; Max-Age=${7 * 24 * 3600}; HttpOnly; Secure; SameSite=None; Partitioned`
+        `${SESSION_COOKIE}=${encodeURIComponent(token)}; Path=/; Max-Age=${30 * 24 * 3600}; HttpOnly; Secure; SameSite=None; Partitioned`
       );
     } else {
       res.setHeader(
         'Set-Cookie',
-        `${SESSION_COOKIE}=${encodeURIComponent(token)}; Path=/; Max-Age=${7 * 24 * 3600}; HttpOnly; SameSite=Lax`
+        `${SESSION_COOKIE}=${encodeURIComponent(token)}; Path=/; Max-Age=${30 * 24 * 3600}; HttpOnly; SameSite=Lax`
       );
     }
   };

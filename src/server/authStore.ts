@@ -49,7 +49,7 @@ export interface AuthStoreOptions {
   sessionTtlMs?: number;
 }
 
-const DEFAULT_SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
+const DEFAULT_SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
 const SCRYPT_KEY_LEN = 64;
 const SCRYPT_PARAMS: crypto.ScryptOptions = { N: 16384, r: 8, p: 1 };
 const MIN_PASSWORD_LEN = 6;
@@ -111,8 +111,9 @@ function toPublicUser(u: StoredUser): AuthUser {
 
 export class AuthStore {
   private readonly filePath: string | null;
+  private readonly sessionsFilePath: string | null;
   private readonly ownerPasswordEnv: string;
-  private readonly sessionSecret: Buffer;
+  private sessionSecret: Buffer;
   private readonly sessionTtlMs: number;
   private readonly users = new Map<string, StoredUser>();
   private readonly sessions = new Map<string, StoredSession>();
@@ -122,6 +123,9 @@ export class AuthStore {
       options.dataFilePath === undefined
         ? path.resolve(process.cwd(), 'data', 'users.json')
         : options.dataFilePath || null;
+    this.sessionsFilePath = this.filePath
+      ? path.join(path.dirname(this.filePath), `${path.basename(this.filePath, '.json')}-sessions.json`)
+      : null;
     this.ownerPasswordEnv = String(
       options.ownerPasswordEnv ?? process.env.OWNER_PASSWORD ?? ''
     ).trim();
@@ -131,6 +135,7 @@ export class AuthStore {
       : crypto.randomBytes(32);
     this.sessionTtlMs = options.sessionTtlMs ?? DEFAULT_SESSION_TTL_MS;
     this.loadFromDisk();
+    this.loadSessionsFromDisk(Boolean(rawSecret));
   }
 
   private loadFromDisk(): void {
@@ -163,6 +168,56 @@ export class AuthStore {
       }
     } catch {
       // ignore corrupted/missing file on boot
+    }
+  }
+
+  private loadSessionsFromDisk(hasEnvSecret: boolean): void {
+    if (!this.sessionsFilePath) return;
+    try {
+      if (!fs.existsSync(this.sessionsFilePath)) return;
+      const raw = fs.readFileSync(this.sessionsFilePath, 'utf8');
+      const parsed = JSON.parse(raw) as { secretHex?: string; sessions?: StoredSession[] };
+      if (!hasEnvSecret && typeof parsed.secretHex === 'string' && /^[a-f0-9]{64}$/i.test(parsed.secretHex)) {
+        this.sessionSecret = Buffer.from(parsed.secretHex, 'hex');
+      }
+      if (Array.isArray(parsed.sessions)) {
+        const now = Date.now();
+        for (const s of parsed.sessions) {
+          if (
+            s &&
+            typeof s.sessionId === 'string' &&
+            typeof s.userKey === 'string' &&
+            Number(s.expiresAt) > now &&
+            this.users.has(s.userKey)
+          ) {
+            this.sessions.set(s.sessionId, {
+              sessionId: s.sessionId,
+              userKey: s.userKey,
+              createdAt: Number(s.createdAt) || now,
+              expiresAt: Number(s.expiresAt),
+            });
+          }
+        }
+      }
+    } catch {
+      // ignore missing/corrupted sessions file
+    }
+  }
+
+  private persistSessionsToDisk(): void {
+    if (!this.sessionsFilePath) return;
+    try {
+      const dir = path.dirname(this.sessionsFilePath);
+      fs.mkdirSync(dir, { recursive: true });
+      const tmp = `${this.sessionsFilePath}.${process.pid}.${Date.now()}.tmp`;
+      const payload = JSON.stringify({
+        secretHex: this.sessionSecret.toString('hex'),
+        sessions: [...this.sessions.values()],
+      });
+      fs.writeFileSync(tmp, payload, { encoding: 'utf8', mode: 0o600 });
+      fs.renameSync(tmp, this.sessionsFilePath);
+    } catch {
+      // non-fatal if filesystem is read-only
     }
   }
 
@@ -199,6 +254,7 @@ export class AuthStore {
       createdAt: now,
       expiresAt,
     });
+    this.persistSessionsToDisk();
     return this.signSession(sessionId, userKey, expiresAt);
   }
 
@@ -406,8 +462,8 @@ export class AuthStore {
   revokeSession(token: string | null | undefined): void {
     if (!token || typeof token !== 'string') return;
     const sessionId = token.trim().split('.')[0];
-    if (sessionId) {
-      this.sessions.delete(sessionId);
+    if (sessionId && this.sessions.delete(sessionId)) {
+      this.persistSessionsToDisk();
     }
   }
 
@@ -420,6 +476,7 @@ export class AuthStore {
         count++;
       }
     }
+    if (count > 0) this.persistSessionsToDisk();
     return count;
   }
 

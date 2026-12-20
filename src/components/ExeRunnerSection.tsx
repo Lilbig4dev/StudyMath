@@ -232,6 +232,14 @@ export const ExeRunnerSection: React.FC<ExeRunnerSectionProps> = ({
       } else if (type === 'studymath:bw64-ready') {
         setBw64Ready(true);
         deliverPendingBw64Payload();
+      } else if (type === 'studymath:request-fullscreen') {
+        if (!isFullscreen) {
+          void handleToggleFullscreen();
+        }
+      } else if (type === 'studymath:exit-fullscreen') {
+        if (isFullscreen) {
+          void handleToggleFullscreen();
+        }
       } else if (type === 'studymath:bw64-range-failed') {
         if (!bw64NoRangeFallbackRef.current) {
           bw64NoRangeFallbackRef.current = true;
@@ -726,19 +734,19 @@ export const ExeRunnerSection: React.FC<ExeRunnerSectionProps> = ({
             </div>
           )}
 
-          <div className={isFullscreen ? 'relative flex-1 bg-black' : 'relative h-[70vh] min-h-[460px] bg-black'}>
-            {isFullscreen && (
-              <button
-                type="button"
-                onClick={() => void handleToggleFullscreen()}
-                title="Exit fullscreen"
-                aria-label="Exit fullscreen"
-                className="absolute top-[max(0.75rem,env(safe-area-inset-top))] right-[max(0.75rem,env(safe-area-inset-right))] z-[9999] pointer-events-auto h-9 px-3.5 rounded-full bg-black/80 hover:bg-black active:bg-neutral-900 text-white border border-white/25 backdrop-blur-md shadow-xl flex items-center gap-1.5 text-xs font-bold transition-colors"
-              >
-                <X className="w-4 h-4" />
-                <span>Exit</span>
-              </button>
-            )}
+          {isFullscreen && (
+            <button
+              type="button"
+              onClick={() => void handleToggleFullscreen()}
+              title="Exit fullscreen"
+              aria-label="Exit fullscreen"
+              className="fixed top-[max(0.75rem,env(safe-area-inset-top))] right-[max(0.75rem,env(safe-area-inset-right))] z-[9999] pointer-events-auto w-10 h-10 rounded-full bg-black/80 hover:bg-black active:bg-neutral-900 text-white border border-white/35 backdrop-blur-md shadow-2xl flex items-center justify-center transition-colors"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          )}
+
+          <div className={isFullscreen ? 'relative z-0 flex-1 bg-black' : 'relative z-0 h-[70vh] min-h-[460px] bg-black'}>
 
             <iframe
               ref={iframeRef}

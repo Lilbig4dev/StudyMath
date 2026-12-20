@@ -139,4 +139,21 @@ describe('AuthStore', () => {
     assert.equal(delMaya.ok, true);
     assert.equal(store.listUsersForOwner(new Set()).length, 1);
   });
+
+  it('persists active sessions across server restarts so users stay signed in', async () => {
+    const file = makeTempFile();
+    const store1 = new AuthStore({ dataFilePath: file, ownerPasswordEnv: '' });
+    const reg = await store1.register({ username: 'StayLogged', password: 'stay-logged-pass' });
+    assert.equal(reg.ok, true);
+    if (!reg.ok) return;
+
+    // Simulate server restart with a fresh AuthStore pointing at the same file
+    const store2 = new AuthStore({ dataFilePath: file, ownerPasswordEnv: '' });
+    assert.equal(store2.verifySession(reg.token)?.username, 'StayLogged');
+
+    // Logging out persists revocation across restarts too
+    store2.revokeSession(reg.token);
+    const store3 = new AuthStore({ dataFilePath: file, ownerPasswordEnv: '' });
+    assert.equal(store3.verifySession(reg.token), null);
+  });
 });

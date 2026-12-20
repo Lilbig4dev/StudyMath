@@ -113,13 +113,31 @@ export const HtmlRunnerSection: React.FC = () => {
       }
     };
 
+    const onMessage = (ev: MessageEvent) => {
+      if (ev.source !== iframeRef.current?.contentWindow) return;
+      const data = ev.data;
+      if (!data || typeof data !== 'object') return;
+      const type = (data as { type?: string }).type;
+      if (type === 'studymath:request-fullscreen') {
+        if (!isFullscreen) {
+          void handleToggleFullscreen();
+        }
+      } else if (type === 'studymath:exit-fullscreen') {
+        if (isFullscreen) {
+          void handleToggleFullscreen();
+        }
+      }
+    };
+
     document.addEventListener('fullscreenchange', onFsChange);
     document.addEventListener('webkitfullscreenchange', onFsChange);
     window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('message', onMessage);
     return () => {
       document.removeEventListener('fullscreenchange', onFsChange);
       document.removeEventListener('webkitfullscreenchange', onFsChange);
       window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('message', onMessage);
     };
   }, [isFullscreen]);
 
@@ -415,19 +433,19 @@ export const HtmlRunnerSection: React.FC = () => {
             </div>
           )}
 
-          <div className={isFullscreen ? 'relative flex-1 bg-black' : 'relative h-[68vh] min-h-[420px] bg-black'}>
-            {isFullscreen && (
-              <button
-                type="button"
-                onClick={handleToggleFullscreen}
-                title="Exit fullscreen"
-                aria-label="Exit fullscreen"
-                className="absolute top-[max(0.75rem,env(safe-area-inset-top))] right-[max(0.75rem,env(safe-area-inset-right))] z-[9999] pointer-events-auto h-9 px-3.5 rounded-full bg-black/80 hover:bg-black active:bg-neutral-900 text-white border border-white/25 backdrop-blur-md shadow-xl flex items-center gap-1.5 text-xs font-bold transition-colors"
-              >
-                <X className="w-4 h-4" />
-                <span>Exit</span>
-              </button>
-            )}
+          {isFullscreen && (
+            <button
+              type="button"
+              onClick={() => void handleToggleFullscreen()}
+              title="Exit fullscreen"
+              aria-label="Exit fullscreen"
+              className="fixed top-[max(0.75rem,env(safe-area-inset-top))] right-[max(0.75rem,env(safe-area-inset-right))] z-[9999] pointer-events-auto w-10 h-10 rounded-full bg-black/80 hover:bg-black active:bg-neutral-900 text-white border border-white/35 backdrop-blur-md shadow-2xl flex items-center justify-center transition-colors"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          )}
+
+          <div className={isFullscreen ? 'relative z-0 flex-1 bg-black' : 'relative z-0 h-[68vh] min-h-[420px] bg-black'}>
 
             <iframe
               ref={iframeRef}
