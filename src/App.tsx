@@ -7,12 +7,15 @@ import { Soundboard } from './components/Soundboard';
 import { CloakModal } from './components/CloakModal';
 import { FakeDisguiseScreen } from './components/FakeDisguiseScreen';
 import { ProfileModal } from './components/ProfileModal';
+import { AuthGate } from './components/AuthGate';
+import { OwnerSecurityModal } from './components/OwnerSecurityModal';
 import { HtmlRunnerSection } from './components/HtmlRunnerSection';
 import { ExeRunnerSection } from './components/ExeRunnerSection';
 import { IsoRunnerSection } from './components/IsoRunnerSection';
 import { WatchSection } from './components/WatchSection';
 import { BrowserSection } from './components/BrowserSection';
 import { useProfile } from './contexts/ProfileContext';
+import { useOnlinePresence } from './hooks/useOnlinePresence';
 import { applyTabCloak } from './utils/cloakManager';
 import {
   GAME_CATEGORIES,
@@ -32,8 +35,10 @@ const PANIC_ACTION_STORAGE = 'studymath_panic_action';
 const PAGE_SIZE = 60;
 
 export default function App() {
-  const { profile } = useProfile();
+  const { authReady, authenticated, profile, accessToken, initialOnlineCount } = useProfile();
+  const onlineCount = useOnlinePresence(accessToken, initialOnlineCount);
   const [profileModalOpen, setProfileModalOpen] = useState(false);
+  const [ownerSecurityOpen, setOwnerSecurityOpen] = useState(false);
   const [activeTab, setActiveTab] = useState<ActiveTab>('games');
   const [catalog, setCatalog] = useState<CatalogPayload | null>(null);
   const [catalogError, setCatalogError] = useState<string | null>(null);
@@ -225,6 +230,18 @@ export default function App() {
   const hasActiveFilters =
     Boolean(search.trim()) || sourceFilter !== 'all' || categoryFilter !== 'All' || favoritesOnly;
 
+  if (!authReady) {
+    return (
+      <div className="min-h-screen bg-[#07090f] flex items-center justify-center">
+        <div className="w-8 h-8 rounded-full border-2 border-indigo-500/30 border-t-indigo-400 animate-spin" />
+      </div>
+    );
+  }
+
+  if (!authenticated) {
+    return <AuthGate onlineCount={onlineCount} />;
+  }
+
   return (
     <div className="min-h-screen bg-[#090b10] text-slate-100 flex flex-col">
       <Navbar
@@ -239,6 +256,7 @@ export default function App() {
         onTriggerPanic={handleTriggerPanic}
         profile={profile}
         onOpenProfile={() => setProfileModalOpen(true)}
+        onlineCount={onlineCount}
       />
 
       <main className="flex-1">
@@ -539,6 +557,13 @@ export default function App() {
       <ProfileModal
         isOpen={profileModalOpen}
         onClose={() => setProfileModalOpen(false)}
+        onOpenOwnerSecurity={() => setOwnerSecurityOpen(true)}
+      />
+
+      <OwnerSecurityModal
+        isOpen={ownerSecurityOpen}
+        onClose={() => setOwnerSecurityOpen(false)}
+        onlineCount={onlineCount}
       />
 
       <CloakModal

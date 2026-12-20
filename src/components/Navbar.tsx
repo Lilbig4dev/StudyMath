@@ -32,6 +32,7 @@ interface NavbarProps {
   onTriggerPanic: () => void;
   profile: PlayerProfile;
   onOpenProfile: () => void;
+  onlineCount: number;
 }
 
 const NAV_ITEMS: { id: ActiveTab; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
@@ -53,6 +54,7 @@ export const Navbar: React.FC<NavbarProps> = ({
   onTriggerPanic,
   profile,
   onOpenProfile,
+  onlineCount,
 }) => {
   const displayLabel = profile.username || 'Profile';
 
@@ -108,12 +110,23 @@ export const Navbar: React.FC<NavbarProps> = ({
           })}
         </nav>
 
-        {/* Zone 3: Player Profile + Cloak + Primary Panic Action */}
+        {/* Zone 3: Live Online Count + Player Profile + Cloak + Primary Panic Action */}
         <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+          <div
+            title={`${onlineCount} real ${onlineCount === 1 ? 'person' : 'people'} online right now`}
+            aria-label={`${onlineCount} online`}
+            data-testid="navbar-online-count"
+            className="flex h-9 px-2 sm:px-2.5 rounded-lg bg-emerald-950/40 border border-emerald-500/30 items-center gap-1.5 text-xs font-semibold text-emerald-300 whitespace-nowrap"
+          >
+            <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse shrink-0" />
+            <span className="font-mono">{onlineCount}</span>
+            <span className="hidden 2xl:inline">online</span>
+          </div>
+
           <button
             type="button"
             onClick={onOpenProfile}
-            title={profile.username ? `Profile: ${profile.username}` : 'Set username & profile picture'}
+            title={profile.username ? `Account: ${profile.username}` : 'Account settings'}
             className="h-9 pl-1.5 pr-2.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] border border-white/[0.1] flex items-center gap-2 transition-colors max-w-[175px]"
           >
             <div className="w-6 h-6 rounded-full bg-indigo-600/30 border border-indigo-400/40 overflow-hidden flex items-center justify-center shrink-0">

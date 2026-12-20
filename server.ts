@@ -19,6 +19,8 @@ import {
   type GameSourceId,
 } from './src/utils/htmlRewriter.ts';
 import { attachDevscordWebSocketServer } from './src/server/devscordWsServer.ts';
+import { AuthStore, type AuthUser } from './src/server/authStore.ts';
+import { attachPresenceWebSocketServer } from './src/server/presenceWsServer.ts';
 import { buildEmuPlayerHtml } from './src/server/emuPlayerHtml.ts';
 import { buildDosExePlayerHtml } from './src/server/dosExePlayerHtml.ts';
 import {
@@ -373,7 +375,297 @@ async function startServer() {
     next();
   });
   const httpServer = http.createServer(app);
+  const authStore = new AuthStore();
+  const SESSION_COOKIE = 'studymath_session';
   const devscordWs = attachDevscordWebSocketServer(httpServer);
+  const presenceWs = attachPresenceWebSocketServer(httpServer, authStore, SESSION_COOKIE);
+
+  // Security helpers for auth & owner routes
+  const parseCookie = (header: string | undefined, name: string): string | null => {
+    if (!header) return null;
+    for (const part of header.split(';')) {
+      const idx = part.indexOf('=');
+      if (idx === -1) continue;
+      if (part.slice(0, idx).trim() === name) {
+        return decodeURIComponent(part.slice(idx + 1).trim());
+      }
+    }
+    return null;
+  };
+
+  const extractSessionToken = (req: express.Request): string | null => {
+    const authHeader = req.headers.authorization;
+    if (typeof authHeader === 'string' && authHeader.toLowerCase().startsWith('bearer ')) {
+      const bearer = authHeader.slice(7).trim();
+      if (bearer) return bearer;
+    }
+    return parseCookie(req.headers.cookie, SESSION_COOKIE);
+  };
+
+  const setSessionCookie = (req: express.Request, res: express.Response, token: string) => {
+    const forwardedProto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim();
+    const isHttps = req.secure || forwardedProto === 'https';
+    if (isHttps) {
+      res.setHeader(
+        'Set-Cookie',
+        `${SESSION_COOKIE}=${encodeURIComponent(token)}; Path=/; Max-Age=${7 * 24 * 3600}; HttpOnly; Secure; SameSite=None; Partitioned`
+      );
+    } else {
+      res.setHeader(
+        'Set-Cookie',
+        `${SESSION_COOKIE}=${encodeURIComponent(token)}; Path=/; Max-Age=${7 * 24 * 3600}; HttpOnly; SameSite=Lax`
+      );
+    }
+  };
+
+  const clearSessionCookie = (req: express.Request, res: express.Response) => {
+    const forwardedProto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim();
+    const isHttps = req.secure || forwardedProto === 'https';
+    if (isHttps) {
+      res.setHeader(
+        'Set-Cookie',
+        `${SESSION_COOKIE}=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=None; Partitioned`
+      );
+    } else {
+      res.setHeader(
+        'Set-Cookie',
+        `${SESSION_COOKIE}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax`
+      );
+    }
+  };
+
+  const isSameOriginOrCustomHeader = (req: express.Request): boolean => {
+    if (req.headers['x-requested-with'] === 'StudyMath') {
+      return true;
+    }
+    const origin = req.headers.origin;
+    if (!origin || typeof origin !== 'string') return false;
+    try {
+      const originHost = new URL(origin).host.toLowerCase();
+      const rawHost = String(req.headers['x-forwarded-host'] || req.headers.host || '')
+        .split(',')[0]
+        .trim()
+        .toLowerCase();
+      return Boolean(rawHost && originHost === rawHost);
+    } catch {
+      return false;
+    }
+  };
+
+  const noStorePrivate = (_req: express.Request, res: express.Response, next: express.NextFunction) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+    next();
+  };
+
+  const requireCsrf = (req: express.Request, res: express.Response, next: express.NextFunction) => {
+    if (!isSameOriginOrCustomHeader(req)) {
+      res.status(403).json({ error: 'Cross-origin request rejected.' });
+      return;
+    }
+    next();
+  };
+
+  const authRateMap = new Map<string, { count: number; resetAt: number }>();
+  const authRateLimit = (req: express.Request, res: express.Response, next: express.NextFunction) => {
+    const now = Date.now();
+    const ip = String(req.ip || req.socket.remoteAddress || 'unknown');
+    const bucket = authRateMap.get(ip);
+    if (!bucket || bucket.resetAt <= now) {
+      authRateMap.set(ip, { count: 1, resetAt: now + 60_000 });
+      if (authRateMap.size > 5000) {
+        for (const [k, v] of authRateMap.entries()) {
+          if (v.resetAt <= now) authRateMap.delete(k);
+        }
+      }
+      next();
+      return;
+    }
+    if (bucket.count >= 30) {
+      res.status(429).json({ error: 'Too many attempts. Please wait a minute and try again.' });
+      return;
+    }
+    bucket.count++;
+    next();
+  };
+
+  const authJsonParser = express.json({ limit: '512kb' });
+
+  const getAuthedUser = (req: express.Request): AuthUser | null => {
+    return authStore.verifySession(extractSessionToken(req));
+  };
+
+  const requireAuth = (req: express.Request, res: express.Response, next: express.NextFunction) => {
+    const user = getAuthedUser(req);
+    if (!user) {
+      res.status(401).json({ error: 'Please sign in first.' });
+      return;
+    }
+    (req as express.Request & { authUser?: AuthUser }).authUser = user;
+    next();
+  };
+
+  const requireOwner = (req: express.Request, res: express.Response, next: express.NextFunction) => {
+    const user = getAuthedUser(req);
+    if (!user) {
+      res.status(401).json({ error: 'Please sign in first.' });
+      return;
+    }
+    if (!user.isOwner) {
+      res.status(403).json({ error: 'Owner access required.' });
+      return;
+    }
+    (req as express.Request & { authUser?: AuthUser }).authUser = user;
+    next();
+  };
+
+  // --- Auth & Real-Time Presence API ---
+  app.get('/api/presence/count', noStorePrivate, (_req, res) => {
+    res.json({ onlineCount: presenceWs.getOnlineCount() });
+  });
+
+  app.get('/api/auth/me', noStorePrivate, (req, res) => {
+    const user = getAuthedUser(req);
+    res.json({
+      authenticated: Boolean(user),
+      user,
+      ownerClaimed: authStore.isOwnerClaimed(),
+      ownerEnvConfigured: authStore.isOwnerEnvConfigured(),
+      onlineCount: presenceWs.getOnlineCount(),
+    });
+  });
+
+  app.post('/api/auth/register', noStorePrivate, requireCsrf, authRateLimit, authJsonParser, async (req, res) => {
+    try {
+      const body = (req.body || {}) as { username?: unknown; password?: unknown; avatarUrl?: unknown };
+      const result = await authStore.register({
+        username: body.username,
+        password: body.password,
+        avatarUrl: body.avatarUrl,
+      });
+      if (!result.ok) {
+        res.status(result.status).json({ error: result.error });
+        return;
+      }
+      setSessionCookie(req, res, result.token);
+      res.status(201).json({
+        user: result.user,
+        token: result.token,
+        onlineCount: presenceWs.getOnlineCount(),
+      });
+    } catch {
+      res.status(500).json({ error: 'Could not create account.' });
+    }
+  });
+
+  app.post('/api/auth/login', noStorePrivate, requireCsrf, authRateLimit, authJsonParser, async (req, res) => {
+    try {
+      const body = (req.body || {}) as { username?: unknown; password?: unknown };
+      const result = await authStore.login({
+        username: body.username,
+        password: body.password,
+      });
+      if (!result.ok) {
+        res.status(result.status).json({ error: result.error });
+        return;
+      }
+      setSessionCookie(req, res, result.token);
+      res.json({
+        user: result.user,
+        token: result.token,
+        onlineCount: presenceWs.getOnlineCount(),
+      });
+    } catch {
+      res.status(500).json({ error: 'Could not sign in.' });
+    }
+  });
+
+  app.post('/api/auth/logout', noStorePrivate, requireCsrf, (req, res) => {
+    const token = extractSessionToken(req);
+    if (token) authStore.revokeSession(token);
+    clearSessionCookie(req, res);
+    res.json({ ok: true });
+  });
+
+  app.patch('/api/auth/profile', noStorePrivate, requireCsrf, requireAuth, authJsonParser, async (req, res) => {
+    try {
+      const authUser = (req as express.Request & { authUser: AuthUser }).authUser;
+      const body = (req.body || {}) as {
+        avatarUrl?: unknown;
+        currentPassword?: unknown;
+        newPassword?: unknown;
+      };
+      const result = await authStore.updateProfile(authUser.userKey, body);
+      if (!result.ok) {
+        res.status(result.status).json({ error: result.error });
+        return;
+      }
+      res.json({ user: result.user });
+    } catch {
+      res.status(500).json({ error: 'Could not update profile.' });
+    }
+  });
+
+  // --- Owner-Only Security Panel API (NEVER returns plaintext passwords or hashes) ---
+  app.get('/api/owner/users', noStorePrivate, requireOwner, (_req, res) => {
+    const onlineKeys = presenceWs.getOnlineUserKeys();
+    const users = authStore.listUsersForOwner(onlineKeys);
+    res.json({
+      users,
+      onlineCount: presenceWs.getOnlineCount(),
+      ownerEnvConfigured: authStore.isOwnerEnvConfigured(),
+    });
+  });
+
+  app.post(
+    '/api/owner/users/:userKey/reset-password',
+    noStorePrivate,
+    requireCsrf,
+    requireOwner,
+    authJsonParser,
+    async (req, res) => {
+      try {
+        const body = (req.body || {}) as { newPassword?: unknown };
+        const result = await authStore.resetUserPasswordByOwner(
+          String(req.params.userKey || ''),
+          body.newPassword
+        );
+        if (!result.ok) {
+          res.status(result.status).json({ error: result.error });
+          return;
+        }
+        res.json({ ok: true, user: result.user });
+      } catch {
+        res.status(500).json({ error: 'Could not reset password.' });
+      }
+    }
+  );
+
+  app.post(
+    '/api/owner/users/:userKey/kick',
+    noStorePrivate,
+    requireCsrf,
+    requireOwner,
+    (req, res) => {
+      const revoked = authStore.revokeUserSessions(String(req.params.userKey || ''));
+      res.json({ ok: true, revokedSessions: revoked });
+    }
+  );
+
+  app.delete(
+    '/api/owner/users/:userKey',
+    noStorePrivate,
+    requireCsrf,
+    requireOwner,
+    (req, res) => {
+      const result = authStore.deleteUserByOwner(String(req.params.userKey || ''));
+      if (!result.ok) {
+        res.status(result.status).json({ error: result.error });
+        return;
+      }
+      res.json({ ok: true });
+    }
+  );
 
   // Warm/restore catalog files and js-dos v8 engine assets automatically on startup
   void ensureCatalogFiles().catch((err) => {
@@ -409,6 +701,7 @@ async function startServer() {
     res.json({
       ok: true,
       devscordOnline: devscordWs.getOnlineCount(),
+      onlineCount: presenceWs.getOnlineCount(),
     });
   });
 

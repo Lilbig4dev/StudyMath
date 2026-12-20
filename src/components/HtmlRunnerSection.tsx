@@ -422,9 +422,10 @@ export const HtmlRunnerSection: React.FC = () => {
                 onClick={handleToggleFullscreen}
                 title="Exit fullscreen"
                 aria-label="Exit fullscreen"
-                className="fixed top-[max(0.5rem,env(safe-area-inset-top))] right-[max(0.5rem,env(safe-area-inset-right))] z-30 w-9 h-9 rounded-full bg-black/65 hover:bg-black/85 active:bg-black text-white border border-white/20 backdrop-blur-md shadow-lg flex items-center justify-center transition-colors"
+                className="absolute top-[max(0.75rem,env(safe-area-inset-top))] right-[max(0.75rem,env(safe-area-inset-right))] z-[9999] pointer-events-auto h-9 px-3.5 rounded-full bg-black/80 hover:bg-black active:bg-neutral-900 text-white border border-white/25 backdrop-blur-md shadow-xl flex items-center gap-1.5 text-xs font-bold transition-colors"
               >
                 <X className="w-4 h-4" />
+                <span>Exit</span>
               </button>
             )}
 
