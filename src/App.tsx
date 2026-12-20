@@ -8,6 +8,7 @@ import { CloakModal } from './components/CloakModal';
 import { FakeDisguiseScreen } from './components/FakeDisguiseScreen';
 import { ProfileModal } from './components/ProfileModal';
 import { HtmlRunnerSection } from './components/HtmlRunnerSection';
+import { ExeRunnerSection } from './components/ExeRunnerSection';
 import { IsoRunnerSection } from './components/IsoRunnerSection';
 import { WatchSection } from './components/WatchSection';
 import { BrowserSection } from './components/BrowserSection';
@@ -247,6 +248,16 @@ export default function App() {
           <WatchSection />
         ) : activeTab === 'iso-runner' ? (
           <IsoRunnerSection />
+        ) : activeTab === 'exe-runner' ? (
+          <ExeRunnerSection
+            onSearchCatalog={(q) => {
+              setActiveTab('games');
+              setSourceFilter('all');
+              setCategoryFilter('All');
+              setFavoritesOnly(false);
+              setSearch(q);
+            }}
+          />
         ) : activeTab === 'html-runner' ? (
           <HtmlRunnerSection />
         ) : activeTab === 'soundboard' ? (

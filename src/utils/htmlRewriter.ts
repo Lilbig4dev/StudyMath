@@ -7,6 +7,7 @@ export type GameSourceId =
   | 'playtab'
   | 'playtab-play'
   | 'playtab-ps2'
+  | 'boxedwine64'
   | 'doszone'
   | 'doszone-cdn'
   | 'doszone-br'
@@ -19,6 +20,7 @@ export const ALLOWED_SOURCES: Record<GameSourceId, string> = {
   playtab: 'https://bigpicture.playtab.fun',
   'playtab-play': 'https://play.playtab.fun',
   'playtab-ps2': 'https://ps2.playtab.fun',
+  boxedwine64: 'https://andrewnakas.github.io',
   doszone: 'https://dos.zone',
   'doszone-cdn': 'https://cdn.dos.zone',
   'doszone-br': 'https://br.cdn.dos.zone',
@@ -660,6 +662,43 @@ export function buildDosZoneStandaloneHtml(html: string): string | null {
  * - Injects runtime fetch/XHR shim + UGS compatibility guard
  */
 export function rewriteGameHtml(html: string, source: GameSourceId): string {
+  if (source === 'boxedwine64') {
+    let bwOut = html;
+    // Strip frame-blocking meta tags and coi-serviceworker.js (StudyMath already serves real COOP/COEP headers)
+    bwOut = bwOut.replace(/<meta[^>]+http-equiv=["']?(?:X-Frame-Options|Content-Security-Policy)["']?[^>]*>/gi, '');
+    bwOut = bwOut.replace(
+      /<script\b[^>]*\bsrc=["'][^"']*coi-serviceworker\.js[^"']*["'][^>]*>\s*<\/script>/gi,
+      ''
+    );
+    const bwHelper = `<script data-studymath-bw64="1">(function(){
+var notified=false;
+var timer=setInterval(function(){
+  try{
+    if(window.Module&&typeof window.Module.ccall==="function"&&typeof window.Module.FS==="object"){
+      var ready=0;
+      try{ready=window.Module.ccall("bw64_session_ready","number",[],[]);}catch(e){}
+      if(ready===1&&!notified){
+        notified=true;
+        clearInterval(timer);
+        if(window.parent&&window.parent!==window){
+          window.parent.postMessage({type:"studymath:bw64-ready"},window.location.origin);
+        }
+      }
+    }
+  }catch(e){}
+},600);
+})();</script>`;
+    const bwStyle = `<style data-studymath-bw64="1">
+html, body { background: #07090f !important; color: #e2e8f0 !important; }
+</style>`;
+    if (/<head\b[^>]*>/i.test(bwOut)) {
+      bwOut = bwOut.replace(/<head\b[^>]*>/i, (m) => `${m}${bwStyle}${bwHelper}`);
+    } else {
+      bwOut = `${bwStyle}${bwHelper}${bwOut}`;
+    }
+    return bwOut;
+  }
+
   if (source === 'doszone') {
     const standalone = buildDosZoneStandaloneHtml(html);
     if (standalone) {

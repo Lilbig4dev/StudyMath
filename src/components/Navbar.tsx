@@ -4,6 +4,7 @@ import {
   Volume2,
   Wrench,
   FileCode2,
+  Cpu,
   Disc3,
   PlayCircle,
   Globe,
@@ -18,6 +19,7 @@ export type ActiveTab =
   | 'soundboard'
   | 'tools'
   | 'html-runner'
+  | 'exe-runner'
   | 'iso-runner'
   | 'watch'
   | 'browser';
@@ -37,6 +39,7 @@ const NAV_ITEMS: { id: ActiveTab; label: string; icon: React.ComponentType<{ cla
   { id: 'soundboard', label: 'Soundboard', icon: Volume2 },
   { id: 'tools', label: 'Web Tools', icon: Wrench },
   { id: 'html-runner', label: 'Add HTML File', icon: FileCode2 },
+  { id: 'exe-runner', label: 'Add EXE File', icon: Cpu },
   { id: 'iso-runner', label: 'Add ISO File', icon: Disc3 },
   { id: 'watch', label: 'Watch Video', icon: PlayCircle },
   { id: 'browser', label: 'LILBIG4DEVS BROWSER', icon: Globe },

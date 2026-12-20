@@ -20,6 +20,7 @@ import {
 } from './src/utils/htmlRewriter.ts';
 import { attachDevscordWebSocketServer } from './src/server/devscordWsServer.ts';
 import { buildEmuPlayerHtml } from './src/server/emuPlayerHtml.ts';
+import { buildDosExePlayerHtml } from './src/server/dosExePlayerHtml.ts';
 import { isAllowedVideoUrl, parseVideoLink } from './src/utils/videoLinkParser.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -202,6 +203,7 @@ function resolveBinaryContentType(source: GameSourceId, cleanPath: string, upstr
     return 'application/javascript; charset=utf-8';
   }
   if (pathOnly.endsWith('.css')) return 'text/css; charset=utf-8';
+  if (pathOnly.endsWith('.json')) return 'application/json; charset=utf-8';
   if (pathOnly.endsWith('.jsdos') || pathOnly.endsWith('.zip')) return 'application/zip';
   return upstreamType || 'application/octet-stream';
 }
@@ -303,6 +305,7 @@ async function startServer() {
       p === '/index.html' ||
       p.startsWith('/host/') ||
       p === '/emu-player' ||
+      p === '/dos-exe-player' ||
       p.startsWith('/api/thumb/')
     ) {
       res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
@@ -580,6 +583,7 @@ async function startServer() {
           target.source === 'playtab-ps2' ||
           target.source === 'playtab-play' ||
           target.source === 'playtab' ||
+          target.source === 'boxedwine64' ||
           (target.source === 'truffled' &&
             /^\/tools\/(playjs|dolphin|axa|eden|vita3k)\//i.test(target.cleanPath)) ||
           (target.source === 'doszone' && /^\/(vcmi|vcsky)\//i.test(target.cleanPath));
@@ -605,6 +609,7 @@ async function startServer() {
         target.source === 'playtab-ps2' ||
         target.source === 'playtab-play' ||
         target.source === 'playtab' ||
+        target.source === 'boxedwine64' ||
         (target.source === 'truffled' &&
           /^\/tools\/(playjs|dolphin|axa|eden|vita3k)\//i.test(target.cleanPath)) ||
         (target.source === 'doszone' && /^\/(vcmi|vcsky)\//i.test(target.cleanPath));
@@ -1012,6 +1017,15 @@ async function startServer() {
     res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
     res.setHeader('Cross-Origin-Embedder-Policy', 'credentialless');
     res.send(buildEmuPlayerHtml());
+  });
+
+  app.get('/dos-exe-player', (_req, res) => {
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
+    res.setHeader('Cross-Origin-Embedder-Policy', 'credentialless');
+    res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+    res.send(buildDosExePlayerHtml());
   });
 
   // ---------------------------------------------------------------------------
