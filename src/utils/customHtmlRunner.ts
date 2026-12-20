@@ -139,26 +139,44 @@ function hideLocalExitBtn(){
   var btn=document.getElementById("__studymath_fs_x");
   if(btn)btn.style.display="none";
 }
+var realDprDesc=Object.getOwnPropertyDescriptor(window,"devicePixelRatio");
+var nativeDpr=Number(window.devicePixelRatio)||1;
+var turboDprCap=false;
+if(!realDprDesc||realDprDesc.configurable){
+  try{
+    Object.defineProperty(window,"devicePixelRatio",{
+      get:function(){return turboDprCap?Math.min(nativeDpr,1.25):nativeDpr;},
+      configurable:true
+    });
+  }catch(e){}
+}
+window.addEventListener("message",function(ev){
+  if(ev.data&&typeof ev.data==="object"&&ev.data.type==="studymath:perf-mode"){
+    turboDprCap=Boolean(ev.data.turbo);
+    try{window.dispatchEvent(new Event("resize"));}catch(e){}
+  }
+});
 var origReqFs=Element.prototype.requestFullscreen;
 var origWebkitReqFs=Element.prototype.webkitRequestFullscreen;
-if(typeof origReqFs==="function"){
-  Element.prototype.requestFullscreen=function(opts){
-    if(notifyParent("studymath:request-fullscreen")){
-      return Promise.resolve();
-    }
+Element.prototype.requestFullscreen=function(opts){
+  if(notifyParent("studymath:request-fullscreen")){
+    return Promise.resolve();
+  }
+  if(typeof origReqFs==="function"){
     var target=(this&&this.tagName==="CANVAS")?document.documentElement:this;
     return origReqFs.call(target,opts);
-  };
-}
-if(typeof origWebkitReqFs==="function"){
-  Element.prototype.webkitRequestFullscreen=function(){
-    if(notifyParent("studymath:request-fullscreen")){
-      return;
-    }
+  }
+  return Promise.resolve();
+};
+Element.prototype.webkitRequestFullscreen=function(){
+  if(notifyParent("studymath:request-fullscreen")){
+    return;
+  }
+  if(typeof origWebkitReqFs==="function"){
     var target=(this&&this.tagName==="CANVAS")?document.documentElement:this;
     return origWebkitReqFs.apply(target,arguments);
-  };
-}
+  }
+};
 function onInnerFsChange(){
   if(document.fullscreenElement||document.webkitFullscreenElement){ensureLocalExitBtn();}
   else{hideLocalExitBtn();}
@@ -167,7 +185,8 @@ document.addEventListener("fullscreenchange",onInnerFsChange);
 document.addEventListener("webkitfullscreenchange",onInnerFsChange);
 })();</script>`;
 
-  const injectBlock = `${baseTag}${runtimeHelper}`;
+  const perfStyle = `<style data-studymath-perf="1">html,body{overscroll-behavior:none;}canvas{touch-action:none!important;}</style>`;
+  const injectBlock = `${baseTag}${perfStyle}${runtimeHelper}`;
 
   if (/<head\b[^>]*>/i.test(out)) {
     out = out.replace(/<head\b[^>]*>/i, (m) => `${m}${injectBlock}`);

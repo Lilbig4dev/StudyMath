@@ -173,11 +173,14 @@ describe('rewriteGameHtml', () => {
       bwTarget?.url,
       'https://andrewnakas.github.io/Boxedwine64/wine64.html?chunked=1&p=notepad.exe'
     );
-    const input = `<!doctype html><html><head><script src="coi-serviceworker.js"></script><script src="wine64-launcher.js"></script></head><body><canvas id="canvas"></canvas></body></html>`;
+    const input = `<!doctype html><html><head><script src="coi-serviceworker.js"></script><script src="wine64-launcher.js"></script></head><body><div id="dropzone"><canvas id="canvas"></canvas></div></body></html>`;
     const out = rewriteGameHtml(input, 'boxedwine64');
     assert.ok(!out.includes('coi-serviceworker.js'));
     assert.ok(out.includes('wine64-launcher.js'));
     assert.ok(out.includes('data-studymath-bw64="1"'));
+    assert.ok(out.includes('#dropzone.studymath-bw64-fs'));
+    assert.ok(out.includes('studymath:set-fullscreen'));
+    assert.ok(out.includes('Element.prototype.requestFullscreen=function'));
     assert.ok(!out.includes('removeAds'));
   });
 

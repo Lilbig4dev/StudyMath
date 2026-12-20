@@ -418,6 +418,35 @@ try {
   window.addEventListener('keydown', resumeAllAudio);
   window.addEventListener('touchstart', resumeAllAudio);
 } catch(e) {}
+try {
+  var realDprDesc = Object.getOwnPropertyDescriptor(window, 'devicePixelRatio');
+  var nativeDpr = Number(window.devicePixelRatio) || 1;
+  var turboDprCap = false;
+  var applyPerfStyle = function(enableTurbo) {
+    turboDprCap = Boolean(enableTurbo);
+    try {
+      var canvases = document.querySelectorAll('canvas');
+      for (var ci = 0; ci < canvases.length; ci++) {
+        canvases[ci].style.touchAction = 'none';
+      }
+      if (document.documentElement) {
+        document.documentElement.classList.toggle('studymath-turbo', turboDprCap);
+      }
+      window.dispatchEvent(new Event('resize'));
+    } catch(e) {}
+  };
+  if (!realDprDesc || realDprDesc.configurable) {
+    Object.defineProperty(window, 'devicePixelRatio', {
+      get: function() { return turboDprCap ? Math.min(nativeDpr, 1.25) : nativeDpr; },
+      configurable: true
+    });
+  }
+  window.addEventListener('message', function(ev) {
+    if (ev.data && typeof ev.data === 'object' && ev.data.type === 'studymath:perf-mode') {
+      applyPerfStyle(Boolean(ev.data.turbo));
+    }
+  });
+} catch(e) {}
 function rw(u){
   if(typeof u!=="string")return u;
   if(IS_DZ){
@@ -691,6 +720,7 @@ export function rewriteGameHtml(html: string, source: GameSourceId): string {
     const bwHelper = `<script data-studymath-bw64="1">(function(){
 var notified=false;
 var rangeWarned=false;
+var localFs=false;
 function notifyParent(type){
   try{
     if(window.parent&&window.parent!==window){
@@ -705,9 +735,26 @@ function notifyRangeFailed(){
   rangeWarned=true;
   notifyParent("studymath:bw64-range-failed");
 }
-// Intercept inner fullscreen requests (e.g. Boxedwine64's Fullscreen button) so the parent X exit button always stays visible
+function setLocalFs(active){
+  localFs=Boolean(active);
+  var method=localFs?"add":"remove";
+  try{document.documentElement.classList[method]("studymath-bw64-fs");}catch(e){}
+  try{if(document.body)document.body.classList[method]("studymath-bw64-fs");}catch(e){}
+  try{
+    var dz=document.getElementById("dropzone");
+    if(dz)dz.classList[method]("studymath-bw64-fs");
+  }catch(e){}
+  try{window.dispatchEvent(new Event("resize"));}catch(e){}
+  if(!(window.parent&&window.parent!==window)){
+    if(localFs)ensureLocalExitBtn();
+    else if(!(document.fullscreenElement||document.webkitFullscreenElement))hideLocalExitBtn();
+  }
+}
+// Intercept inner fullscreen requests (e.g. Boxedwine64's Fullscreen button) and sync with parent so the actual EXE canvas fills the screen with the X button visible
 var origReqFs=Element.prototype.requestFullscreen;
 var origWebkitReqFs=Element.prototype.webkitRequestFullscreen;
+var origExitFs=Document.prototype.exitFullscreen;
+var origWebkitExitFs=Document.prototype.webkitExitFullscreen;
 function ensureLocalExitBtn(){
   var btn=document.getElementById("__studymath_fs_x");
   if(!btn){
@@ -717,13 +764,14 @@ function ensureLocalExitBtn(){
     btn.setAttribute("aria-label","Exit fullscreen");
     btn.title="Exit fullscreen";
     btn.textContent="\\u2715";
-    btn.style.cssText="position:fixed;top:max(12px,env(safe-area-inset-top));right:max(12px,env(safe-area-inset-right));z-index:2147483647;width:40px;height:40px;border-radius:9999px;border:1px solid rgba(255,255,255,0.4);background:rgba(0,0,0,0.82);color:#fff;font-size:18px;font-weight:700;display:flex;align-items:center;justify-content:center;cursor:pointer;box-shadow:0 8px 24px rgba(0,0,0,0.6);backdrop-filter:blur(8px);";
+    btn.style.cssText="position:fixed;top:max(12px,env(safe-area-inset-top));right:max(12px,env(safe-area-inset-right));z-index:2147483647;width:44px;height:44px;border-radius:9999px;border:1px solid rgba(255,255,255,0.45);background:rgba(0,0,0,0.85);color:#fff;font-size:18px;font-weight:700;display:flex;align-items:center;justify-content:center;cursor:pointer;box-shadow:0 8px 24px rgba(0,0,0,0.65);backdrop-filter:blur(8px);";
     btn.addEventListener("click",function(e){
       e.preventDefault();
       e.stopPropagation();
+      setLocalFs(false);
       try{
-        if(document.fullscreenElement&&document.exitFullscreen)document.exitFullscreen();
-        else if(document.webkitFullscreenElement&&document.webkitExitFullscreen)document.webkitExitFullscreen();
+        if(document.fullscreenElement&&origExitFs)origExitFs.call(document);
+        else if(document.webkitFullscreenElement&&origWebkitExitFs)origWebkitExitFs.call(document);
       }catch(err){}
       notifyParent("studymath:exit-fullscreen");
     });
@@ -735,27 +783,84 @@ function hideLocalExitBtn(){
   var btn=document.getElementById("__studymath_fs_x");
   if(btn)btn.style.display="none";
 }
-if(typeof origReqFs==="function"){
-  Element.prototype.requestFullscreen=function(opts){
-    if(notifyParent("studymath:request-fullscreen")){
+function handleRequestFs(el,opts){
+  if(window.parent&&window.parent!==window){
+    if(localFs){
+      setLocalFs(false);
+      notifyParent("studymath:exit-fullscreen");
+    }else{
+      setLocalFs(true);
+      notifyParent("studymath:request-fullscreen");
+    }
+    return Promise.resolve();
+  }
+  if(typeof origReqFs==="function"){
+    var target=(el&&el.tagName==="CANVAS")?document.documentElement:el;
+    try{
+      var p=origReqFs.call(target,opts);
+      if(p&&typeof p.catch==="function"){
+        return p.catch(function(){setLocalFs(true);});
+      }
+      return Promise.resolve(p);
+    }catch(err){
+      setLocalFs(true);
       return Promise.resolve();
     }
-    var target=(this&&this.tagName==="CANVAS")?document.documentElement:this;
-    return origReqFs.call(target,opts);
-  };
+  }
+  setLocalFs(!localFs);
+  return Promise.resolve();
 }
-if(typeof origWebkitReqFs==="function"){
-  Element.prototype.webkitRequestFullscreen=function(){
-    if(notifyParent("studymath:request-fullscreen")){
-      return;
+Element.prototype.requestFullscreen=function(opts){
+  return handleRequestFs(this,opts);
+};
+Element.prototype.webkitRequestFullscreen=function(){
+  if(window.parent&&window.parent!==window){
+    if(localFs){
+      setLocalFs(false);
+      notifyParent("studymath:exit-fullscreen");
+    }else{
+      setLocalFs(true);
+      notifyParent("studymath:request-fullscreen");
     }
+    return;
+  }
+  if(typeof origWebkitReqFs==="function"){
     var target=(this&&this.tagName==="CANVAS")?document.documentElement:this;
-    return origWebkitReqFs.apply(target,arguments);
-  };
-}
+    try{return origWebkitReqFs.apply(target,arguments);}catch(e){setLocalFs(true);return;}
+  }
+  setLocalFs(!localFs);
+};
+Document.prototype.exitFullscreen=function(){
+  var wasLocal=localFs;
+  setLocalFs(false);
+  if(wasLocal&&notifyParent("studymath:exit-fullscreen"))return Promise.resolve();
+  if(typeof origExitFs==="function"&&document.fullscreenElement){
+    try{return origExitFs.call(document);}catch(e){}
+  }
+  return Promise.resolve();
+};
+Document.prototype.webkitExitFullscreen=function(){
+  var wasLocal=localFs;
+  setLocalFs(false);
+  if(wasLocal&&notifyParent("studymath:exit-fullscreen"))return;
+  if(typeof origWebkitExitFs==="function"&&document.webkitFullscreenElement){
+    try{return origWebkitExitFs.apply(document,arguments);}catch(e){}
+  }
+};
+window.addEventListener("message",function(ev){
+  if(ev.origin!==window.location.origin)return;
+  var d=ev.data;
+  if(d&&typeof d==="object"&&d.type==="studymath:set-fullscreen"){
+    setLocalFs(Boolean(d.active));
+  }
+});
+document.addEventListener("DOMContentLoaded",function(){
+  if(localFs)setLocalFs(true);
+});
 function onInnerFsChange(){
   var fsEl=document.fullscreenElement||document.webkitFullscreenElement;
-  if(fsEl){ensureLocalExitBtn();}else{hideLocalExitBtn();}
+  if(fsEl){setLocalFs(true);ensureLocalExitBtn();}
+  else{if(!(window.parent&&window.parent!==window))setLocalFs(false);hideLocalExitBtn();}
 }
 document.addEventListener("fullscreenchange",onInnerFsChange);
 document.addEventListener("webkitfullscreenchange",onInnerFsChange);
@@ -763,7 +868,7 @@ var origErr=console.error;
 console.error=function(){
   try{
     var txt=Array.prototype.slice.call(arguments).join(" ");
-    if(/fszipurl:\s*range fetch FAILED/i.test(txt))notifyRangeFailed();
+    if(/fszipurl:\\s*range fetch FAILED/i.test(txt))notifyRangeFailed();
   }catch(e){}
   return origErr?origErr.apply(this,arguments):undefined;
 };
@@ -771,14 +876,14 @@ var origLog=console.log;
 console.log=function(){
   try{
     var txt=Array.prototype.slice.call(arguments).join(" ");
-    if(/fszipurl:\s*range fetch FAILED/i.test(txt))notifyRangeFailed();
+    if(/fszipurl:\\s*range fetch FAILED/i.test(txt))notifyRangeFailed();
   }catch(e){}
   return origLog?origLog.apply(this,arguments):undefined;
 };
 var timer=setInterval(function(){
   try{
     var outEl=document.getElementById("output");
-    if(outEl&&typeof outEl.value==="string"&&/fszipurl:\s*range fetch FAILED/i.test(outEl.value)){
+    if(outEl&&typeof outEl.value==="string"&&/fszipurl:\\s*range fetch FAILED/i.test(outEl.value)){
       notifyRangeFailed();
     }
     if(window.Module&&typeof window.Module.ccall==="function"&&typeof window.Module.FS==="object"){
@@ -792,13 +897,68 @@ var timer=setInterval(function(){
   }catch(e){}
 },600);
 })();</script>`;
+    const bwPreloads = `<link rel="preload" as="style" href="boxedwine.css"><link rel="preload" as="script" href="wine64-launcher.js"><link rel="preload" as="script" href="boxedwine64.js"><link rel="preload" as="fetch" href="boxedwine64.wasm" crossorigin="anonymous"><link rel="preload" as="fetch" href="glibc-rootfs64.zip" crossorigin="anonymous"><link rel="preload" as="fetch" href="prefix64.zip" crossorigin="anonymous">`;
     const bwStyle = `<style data-studymath-bw64="1">
-html, body { background: #07090f !important; color: #e2e8f0 !important; }
+html, body { background: #07090f !important; color: #e2e8f0 !important; overscroll-behavior: none; }
+#dropzone, #canvas, canvas.emscripten { touch-action: none !important; -webkit-user-select: none; user-select: none; }
+html.studymath-bw64-fs, body.studymath-bw64-fs {
+  overflow: hidden !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  width: 100% !important;
+  height: 100% !important;
+  background: #000 !important;
+}
+body.studymath-bw64-fs #loading:not([hidden]) {
+  position: fixed !important;
+  top: max(12px, env(safe-area-inset-top)) !important;
+  left: max(12px, env(safe-area-inset-left)) !important;
+  right: 68px !important;
+  z-index: 2147483642 !important;
+  background: rgba(7, 9, 15, 0.78) !important;
+  border: 1px solid rgba(255, 255, 255, 0.14) !important;
+  border-radius: 8px !important;
+  padding: 6px 10px !important;
+  pointer-events: none !important;
+}
+#dropzone.studymath-bw64-fs {
+  position: fixed !important;
+  inset: 0 !important;
+  width: 100vw !important;
+  height: 100dvh !important;
+  z-index: 2147483640 !important;
+  background: #000 !important;
+  display: flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  border: 0 !important;
+}
+#dropzone.studymath-bw64-fs .emscripten_border {
+  border: 0 !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  width: 100% !important;
+  height: 100% !important;
+  display: flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+}
+#dropzone.studymath-bw64-fs canvas.emscripten {
+  width: 100vw !important;
+  height: 100dvh !important;
+  max-width: 100vw !important;
+  max-height: 100dvh !important;
+  object-fit: contain !important;
+  display: block !important;
+  margin: 0 !important;
+}
 </style>`;
     if (/<head\b[^>]*>/i.test(bwOut)) {
-      bwOut = bwOut.replace(/<head\b[^>]*>/i, (m) => `${m}${bwStyle}${bwHelper}`);
+      bwOut = bwOut.replace(/<head\b[^>]*>/i, (m) => `${m}${bwPreloads}${bwStyle}${bwHelper}`);
     } else {
-      bwOut = `${bwStyle}${bwHelper}${bwOut}`;
+      bwOut = `${bwPreloads}${bwStyle}${bwHelper}${bwOut}`;
     }
     return bwOut;
   }
@@ -847,7 +1007,7 @@ html, body { background: #07090f !important; color: #e2e8f0 !important; }
     source === 'doszone-uploads';
 
   const shim = buildRuntimeShim(source);
-  const adHidingStyle = `<style data-studymath-ads="1">iframe[src*="ads"], iframe[src*="adsystem"], iframe[src*="banner"], iframe[src*="clickadu"], div[class*="ad-"], div[id*="ad-"], .adsbygoogle, .ad-container, .advertisement { display: none !important; pointer-events: none !important; }</style>`;
+  const adHidingStyle = `<style data-studymath-ads="1">html, body { overscroll-behavior: none; } canvas { touch-action: none !important; } iframe[src*="ads"], iframe[src*="adsystem"], iframe[src*="banner"], iframe[src*="clickadu"], div[class*="ad-"], div[id*="ad-"], .adsbygoogle, .ad-container, .advertisement { display: none !important; pointer-events: none !important; }</style>`;
   const dosZoneEmbedStyle =
     source === 'doszone'
       ? `<style data-doszone-embed="1">

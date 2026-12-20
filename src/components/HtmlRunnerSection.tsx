@@ -12,6 +12,7 @@ import {
   Search,
   Code2,
   FolderOpen,
+  Gamepad2,
 } from 'lucide-react';
 import {
   extractHtmlTitle,
@@ -22,6 +23,8 @@ import {
 } from '../utils/customHtmlRunner';
 import { deleteHtmlGame, listSavedHtmlGames, saveHtmlGame } from '../utils/customHtmlDb';
 import { openAboutBlankCloak } from '../utils/cloakManager';
+import { UniversalControlsOverlay } from './UniversalControlsOverlay';
+import { detectTouchDevice } from '../utils/universalControls';
 
 export const HtmlRunnerSection: React.FC = () => {
   const [savedGames, setSavedGames] = useState<EmbeddedHtmlGame[]>([]);
@@ -40,6 +43,7 @@ export const HtmlRunnerSection: React.FC = () => {
   const [activeGame, setActiveGame] = useState<EmbeddedHtmlGame | null>(null);
   const [reloadNonce, setReloadNonce] = useState(0);
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [showControls, setShowControls] = useState<boolean>(() => detectTouchDevice());
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
@@ -360,7 +364,7 @@ export const HtmlRunnerSection: React.FC = () => {
           ref={stageRef}
           className={
             isFullscreen
-              ? 'fixed inset-0 z-50 h-[100dvh] w-[100dvw] bg-black flex flex-col overflow-hidden'
+              ? 'fixed inset-0 z-[9990] h-[100dvh] w-[100dvw] bg-black flex flex-col overflow-hidden'
               : 'rounded-2xl bg-[#0d111a] border border-white/[0.1] overflow-hidden flex flex-col'
           }
         >
@@ -410,6 +414,20 @@ export const HtmlRunnerSection: React.FC = () => {
 
                 <button
                   type="button"
+                  onClick={() => setShowControls((v) => !v)}
+                  title="Universal mobile touch & Bluetooth controller settings"
+                  className={`h-9 px-2.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap ${
+                    showControls
+                      ? 'bg-indigo-600/25 border border-indigo-400/50 text-indigo-200'
+                      : 'bg-white/[0.06] hover:bg-white/[0.12] text-slate-200'
+                  }`}
+                >
+                  <Gamepad2 className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">Controls</span>
+                </button>
+
+                <button
+                  type="button"
                   onClick={handleToggleFullscreen}
                   className="h-9 px-3.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold flex items-center gap-1.5 whitespace-nowrap"
                 >
@@ -439,13 +457,21 @@ export const HtmlRunnerSection: React.FC = () => {
               onClick={() => void handleToggleFullscreen()}
               title="Exit fullscreen"
               aria-label="Exit fullscreen"
-              className="fixed top-[max(0.75rem,env(safe-area-inset-top))] right-[max(0.75rem,env(safe-area-inset-right))] z-[9999] pointer-events-auto w-10 h-10 rounded-full bg-black/80 hover:bg-black active:bg-neutral-900 text-white border border-white/35 backdrop-blur-md shadow-2xl flex items-center justify-center transition-colors"
+              className="fixed top-[max(0.75rem,env(safe-area-inset-top))] right-[max(0.75rem,env(safe-area-inset-right))] z-[9999] pointer-events-auto w-11 h-11 rounded-full bg-black/85 hover:bg-black active:bg-neutral-900 text-white border border-white/40 backdrop-blur-md shadow-2xl flex items-center justify-center transition-colors"
             >
               <X className="w-5 h-5" />
             </button>
           )}
 
-          <div className={isFullscreen ? 'relative z-0 flex-1 bg-black' : 'relative z-0 h-[68vh] min-h-[420px] bg-black'}>
+          <div className={isFullscreen ? 'relative z-0 flex-1 min-h-0 w-full h-full bg-black' : 'relative z-0 h-[68vh] min-h-[420px] bg-black'}>
+            <UniversalControlsOverlay
+              iframeRef={iframeRef}
+              isFullscreen={isFullscreen}
+              defaultPreset="dpad"
+              defaultMoveScheme="wasd"
+              showPanel={showControls}
+              onTogglePanel={() => setShowControls((v) => !v)}
+            />
 
             <iframe
               ref={iframeRef}

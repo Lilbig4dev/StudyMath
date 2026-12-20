@@ -160,7 +160,8 @@ interface CachedBinaryAsset {
   contentType: string;
 }
 
-const DOSZONE_ENGINE_MAX_BYTES = 35 * 1024 * 1024;
+const DOSZONE_ENGINE_MAX_BYTES = 120 * 1024 * 1024;
+const DOSZONE_ENGINE_ITEM_MAX_BYTES = 24 * 1024 * 1024;
 const dosZoneEngineCache = new Map<string, CachedBinaryAsset>();
 let dosZoneEngineBytes = 0;
 
@@ -173,7 +174,7 @@ function getCachedEngineAsset(key: string): CachedBinaryAsset | null {
 }
 
 function setCachedEngineAsset(key: string, buf: Buffer, contentType: string) {
-  if (buf.byteLength > 10 * 1024 * 1024) return;
+  if (buf.byteLength > DOSZONE_ENGINE_ITEM_MAX_BYTES) return;
   const prev = dosZoneEngineCache.get(key);
   if (prev) {
     dosZoneEngineBytes -= prev.buf.byteLength;
@@ -191,7 +192,7 @@ function setCachedEngineAsset(key: string, buf: Buffer, contentType: string) {
 }
 
 const DOSZONE_BUNDLE_MAX_ITEM_BYTES = 16 * 1024 * 1024;
-const DOSZONE_BUNDLE_MAX_TOTAL_BYTES = 120 * 1024 * 1024;
+const DOSZONE_BUNDLE_MAX_TOTAL_BYTES = 160 * 1024 * 1024;
 const dosZoneBundleCache = new Map<string, CachedBinaryAsset>();
 let dosZoneBundleBytes = 0;
 
@@ -221,9 +222,9 @@ function setCachedBundleAsset(key: string, buf: Buffer, contentType: string) {
   dosZoneBundleBytes += buf.byteLength;
 }
 
-// Bounded in-memory LRU cache for small verified byte-range slices (e.g. Boxedwine64 512 KB blocks)
-const RANGE_CHUNK_MAX_ITEM_BYTES = 2 * 1024 * 1024;
-const RANGE_CHUNK_MAX_TOTAL_BYTES = 32 * 1024 * 1024;
+// Bounded in-memory LRU cache for verified byte-range slices (e.g. Boxedwine64 512 KB blocks)
+const RANGE_CHUNK_MAX_ITEM_BYTES = 4 * 1024 * 1024;
+const RANGE_CHUNK_MAX_TOTAL_BYTES = 128 * 1024 * 1024;
 const rangeChunkCache = new Map<string, { buf: Buffer; contentType: string; contentRange: string; status: number }>();
 let rangeChunkBytes = 0;
 
@@ -294,6 +295,36 @@ async function warmDosZoneEngine() {
       const buf = Buffer.from(await res.arrayBuffer());
       const ct = resolveBinaryContentType('doszone-br', target.cleanPath, res.headers.get('content-type') || '');
       setCachedEngineAsset(target.cleanPath, buf, ct);
+    })
+  );
+}
+
+const CORE_BOXEDWINE_FILES = [
+  '/Boxedwine64/boxedwine.css',
+  '/Boxedwine64/wine64-launcher.js',
+  '/Boxedwine64/boxedwine64.js',
+  '/Boxedwine64/boxedwine64.wasm',
+  '/Boxedwine64/wine64.zip.manifest.json',
+  '/Boxedwine64/wine32.zip.manifest.json',
+  '/Boxedwine64/glibc-rootfs64.zip',
+  '/Boxedwine64/prefix64.zip',
+];
+
+async function warmBoxedWineEngine() {
+  await Promise.allSettled(
+    CORE_BOXEDWINE_FILES.map(async (assetPath) => {
+      const cacheKey = `bw64:${assetPath}`;
+      const target = resolveSafeUpstreamUrl('boxedwine64', assetPath);
+      if (!target || getCachedEngineAsset(cacheKey)) return;
+      const res = await fetch(target.url, {
+        headers: upstreamHeaders('boxedwine64'),
+        redirect: 'follow',
+        signal: AbortSignal.timeout(25000),
+      });
+      if (!res.ok) return;
+      const buf = Buffer.from(await res.arrayBuffer());
+      const ct = resolveBinaryContentType('boxedwine64', target.cleanPath, res.headers.get('content-type') || '');
+      setCachedEngineAsset(cacheKey, buf, ct);
     })
   );
 }
@@ -781,13 +812,30 @@ async function startServer() {
           res.send(cachedPage.html);
           return;
         }
+      } else if (target.source === 'boxedwine64' && !isImmutableBinaryAssetPath(target.cleanPath.replace(/\.(?:wasm|js|css|json|zip)$/i, '.skip')) && /^\/Boxedwine64\/(?:boxedwine\.css|wine64-launcher\.js|boxedwine64\.js|boxedwine64\.wasm|glibc-rootfs64\.zip|prefix64\.zip|wine(?:32|64)\.zip\.manifest\.json)$/i.test(target.cleanPath.split('?')[0])) {
+        const bwKey = `bw64:${target.cleanPath.split('?')[0]}`;
+        const cachedBw = getCachedEngineAsset(bwKey);
+        if (cachedBw) {
+          res.status(200);
+          res.setHeader('Content-Type', cachedBw.contentType);
+          res.setHeader('Content-Length', String(cachedBw.buf.byteLength));
+          res.setHeader('Accept-Ranges', 'bytes');
+          res.setHeader('Content-Encoding', 'identity');
+          res.setHeader('Cache-Control', 'public, max-age=604800, immutable, no-transform');
+          res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+          for (const [k, v] of Object.entries(GAME_FRAME_ISOLATION_HEADERS)) {
+            res.setHeader(k, v);
+          }
+          res.send(cachedBw.buf);
+          return;
+        }
       } else if (target.source === 'doszone-br' && /^\/js-dos\//i.test(target.cleanPath)) {
         const cachedEngine = getCachedEngineAsset(target.cleanPath);
         if (cachedEngine) {
           res.status(200);
           res.setHeader('Content-Type', cachedEngine.contentType);
           res.setHeader('Content-Length', String(cachedEngine.buf.byteLength));
-          res.setHeader('Cache-Control', 'public, max-age=86400');
+          res.setHeader('Cache-Control', 'public, max-age=604800, immutable');
           res.send(cachedEngine.buf);
           return;
         }
@@ -802,7 +850,7 @@ async function startServer() {
           res.setHeader('Content-Type', cachedBundle.contentType);
           res.setHeader('Content-Length', String(cachedBundle.buf.byteLength));
           res.setHeader('Accept-Ranges', 'bytes');
-          res.setHeader('Cache-Control', 'public, max-age=86400');
+          res.setHeader('Cache-Control', 'public, max-age=604800, immutable');
           res.send(cachedBundle.buf);
           return;
         }
@@ -1022,10 +1070,15 @@ async function startServer() {
       const upstreamEncoding = upstream.headers.get('content-encoding');
       const rawLength = Number(upstream.headers.get('content-length') || '0');
       const isEngineAsset =
-        target.source === 'doszone-br' &&
-        /^\/js-dos\//i.test(target.cleanPath) &&
+        ((target.source === 'doszone-br' && /^\/js-dos\//i.test(target.cleanPath)) ||
+          (target.source === 'boxedwine64' &&
+            /^\/Boxedwine64\/(?:boxedwine\.css|wine64-launcher\.js|boxedwine64\.js|boxedwine64\.wasm|glibc-rootfs64\.zip|prefix64\.zip|wine(?:32|64)\.zip\.manifest\.json)$/i.test(
+              target.cleanPath.split('?')[0]
+            ))) &&
         upstream.status === 200 &&
         !hasRangeHeader;
+      const engineCacheKey =
+        target.source === 'boxedwine64' ? `bw64:${target.cleanPath.split('?')[0]}` : target.cleanPath;
       const isCacheableBundle =
         (target.source === 'doszone-cdn' || target.source === 'doszone-br' || target.source === 'doszone-uploads') &&
         target.cleanPath.toLowerCase().includes('.jsdos') &&
@@ -1149,7 +1202,7 @@ async function startServer() {
       if (isEngineAsset || isCacheableBundle) {
         const buf = Buffer.from(await upstream.arrayBuffer());
         if (isEngineAsset) {
-          setCachedEngineAsset(target.cleanPath, buf, resolvedCt);
+          setCachedEngineAsset(engineCacheKey, buf, resolvedCt);
         } else {
           setCachedBundleAsset(`${target.source}:${target.cleanPath}`, buf, resolvedCt);
         }
@@ -1935,6 +1988,8 @@ async function startServer() {
 
   httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`StudyMath server running on http://0.0.0.0:${PORT}`);
+    void warmDosZoneEngine();
+    void warmBoxedWineEngine();
   });
 }
 

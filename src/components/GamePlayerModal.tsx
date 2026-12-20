@@ -7,9 +7,12 @@ import {
   Heart,
   ExternalLink,
   Layers,
+  Gamepad2,
 } from 'lucide-react';
 import { buildGameHostUrl, type CatalogItem, type SourceKey } from '../utils/catalogUtils';
 import { openAboutBlankCloak } from '../utils/cloakManager';
+import { UniversalControlsOverlay } from './UniversalControlsOverlay';
+import { detectTouchDevice } from '../utils/universalControls';
 
 interface GamePlayerModalProps {
   item: CatalogItem | null;
@@ -30,6 +33,7 @@ export const GamePlayerModal: React.FC<GamePlayerModalProps> = ({
   const [reloadNonce, setReloadNonce] = useState(0);
   const [isLoading, setIsLoading] = useState(true);
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [showControls, setShowControls] = useState<boolean>(() => detectTouchDevice());
   const stageRef = useRef<HTMLDivElement>(null);
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const nativeFsActiveRef = useRef(false);
@@ -311,6 +315,21 @@ export const GamePlayerModal: React.FC<GamePlayerModalProps> = ({
 
             <button
               type="button"
+              onClick={() => setShowControls((v) => !v)}
+              title="Universal mobile touch & Bluetooth controller settings"
+              aria-label="Toggle universal controls"
+              className={`h-9 sm:h-8 px-2.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors ${
+                showControls
+                  ? 'bg-indigo-600/25 border border-indigo-400/50 text-indigo-200'
+                  : 'bg-white/[0.05] hover:bg-white/[0.1] text-slate-300 hover:text-white'
+              }`}
+            >
+              <Gamepad2 className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Controls</span>
+            </button>
+
+            <button
+              type="button"
               onClick={handleToggleFullscreen}
               title="Enter fullscreen"
               aria-label="Enter fullscreen"
@@ -331,11 +350,20 @@ export const GamePlayerModal: React.FC<GamePlayerModalProps> = ({
             onClick={handleToggleFullscreen}
             title="Exit fullscreen"
             aria-label="Exit fullscreen"
-            className="fixed top-[max(0.75rem,env(safe-area-inset-top))] right-[max(0.75rem,env(safe-area-inset-right))] z-[9999] pointer-events-auto w-10 h-10 rounded-full bg-black/80 hover:bg-black active:bg-neutral-900 text-white border border-white/35 backdrop-blur-md shadow-2xl flex items-center justify-center transition-colors"
+            className="fixed top-[max(0.75rem,env(safe-area-inset-top))] right-[max(0.75rem,env(safe-area-inset-right))] z-[9999] pointer-events-auto w-11 h-11 rounded-full bg-black/85 hover:bg-black active:bg-neutral-900 text-white border border-white/40 backdrop-blur-md shadow-2xl flex items-center justify-center transition-colors"
           >
             <X className="w-5 h-5" />
           </button>
         )}
+
+        <UniversalControlsOverlay
+          iframeRef={iframeRef}
+          isFullscreen={isFullscreen}
+          defaultPreset={item.cat === 'Shooter' || item.cat === 'Action' ? 'dual-stick' : 'dpad'}
+          defaultMoveScheme="wasd"
+          showPanel={showControls}
+          onTogglePanel={() => setShowControls((v) => !v)}
+        />
 
         {isLoading && (
           <div className="absolute inset-0 z-10 bg-[#07090f] flex flex-col items-center justify-center gap-3 pointer-events-none">

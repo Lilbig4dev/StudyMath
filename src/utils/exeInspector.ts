@@ -736,9 +736,14 @@ core=auto
 cputype=auto
 cycles=${cycles}
 
+[render]
+frameskip=0
+aspect=false
+
 [mixer]
 rate=44100
-blocksize=1024
+blocksize=512
+prebuffer=20
 
 [sblaster]
 sbtype=sb16

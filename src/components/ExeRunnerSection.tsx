@@ -36,6 +36,8 @@ import {
   type SavedExeEntry,
 } from '../utils/exeLibraryDb';
 import { formatBytes } from '../utils/customHtmlRunner';
+import { UniversalControlsOverlay } from './UniversalControlsOverlay';
+import { detectTouchDevice } from '../utils/universalControls';
 
 interface ExeRunnerSectionProps {
   onSearchCatalog?: (query: string) => void;
@@ -98,12 +100,14 @@ export const ExeRunnerSection: React.FC<ExeRunnerSectionProps> = ({
   const [bw64Ready, setBw64Ready] = useState(false);
   const [reloadNonce, setReloadNonce] = useState(0);
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [showControls, setShowControls] = useState<boolean>(() => detectTouchDevice());
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const folderInputRef = useRef<HTMLInputElement | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const nativeFsActiveRef = useRef(false);
+  const isFullscreenRef = useRef(false);
 
   // Pending payloads to hand off to same-origin runner iframe once ready
   const pendingDosBundleRef = useRef<{ bytes: Uint8Array; backend: 'dosbox' | 'dosbox-x'; title: string } | null>(null);
@@ -114,6 +118,10 @@ export const ExeRunnerSection: React.FC<ExeRunnerSectionProps> = ({
   useEffect(() => {
     activeEntryRef.current = activeEntryId;
   }, [activeEntryId]);
+
+  useEffect(() => {
+    isFullscreenRef.current = isFullscreen;
+  }, [isFullscreen]);
 
   useEffect(() => {
     let cancelled = false;
@@ -149,16 +157,20 @@ export const ExeRunnerSection: React.FC<ExeRunnerSectionProps> = ({
       const activeNative = Boolean(getNativeFs());
       if (activeNative) {
         nativeFsActiveRef.current = true;
+        isFullscreenRef.current = true;
         setIsFullscreen(true);
+        syncIframeFullscreen(true);
       } else if (nativeFsActiveRef.current) {
         nativeFsActiveRef.current = false;
+        isFullscreenRef.current = false;
         setIsFullscreen(false);
+        syncIframeFullscreen(false);
       }
     };
 
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && isFullscreen && !getNativeFs()) {
-        setIsFullscreen(false);
+      if (e.key === 'Escape' && isFullscreenRef.current && !getNativeFs()) {
+        void exitFullscreen();
       }
     };
 
@@ -170,7 +182,11 @@ export const ExeRunnerSection: React.FC<ExeRunnerSectionProps> = ({
       document.removeEventListener('webkitfullscreenchange', onFsChange);
       window.removeEventListener('keydown', onKeyDown);
     };
-  }, [isFullscreen]);
+  }, []);
+
+  useEffect(() => {
+    syncIframeFullscreen(isFullscreen);
+  }, [isFullscreen, activeIframeSrc]);
 
   // Listen to same-origin messages from /dos-exe-player and /host/boxedwine64/
   const deliverPendingBw64Payload = () => {
@@ -232,14 +248,11 @@ export const ExeRunnerSection: React.FC<ExeRunnerSectionProps> = ({
       } else if (type === 'studymath:bw64-ready') {
         setBw64Ready(true);
         deliverPendingBw64Payload();
+        syncIframeFullscreen(isFullscreenRef.current);
       } else if (type === 'studymath:request-fullscreen') {
-        if (!isFullscreen) {
-          void handleToggleFullscreen();
-        }
+        void enterFullscreen();
       } else if (type === 'studymath:exit-fullscreen') {
-        if (isFullscreen) {
-          void handleToggleFullscreen();
-        }
+        void exitFullscreen();
       } else if (type === 'studymath:bw64-range-failed') {
         if (!bw64NoRangeFallbackRef.current) {
           bw64NoRangeFallbackRef.current = true;
@@ -361,9 +374,10 @@ export const ExeRunnerSection: React.FC<ExeRunnerSectionProps> = ({
     entryPath: string,
     title: string,
     backend: 'dosbox' | 'dosbox-x',
-    args: string
+    args: string,
+    cycles: 'auto' | 'max' = 'auto'
   ) => {
-    const conf = buildDosBoxConfig(entryPath, { args, cycles: 'auto', memsize: 32 });
+    const conf = buildDosBoxConfig(entryPath, { args, cycles, memsize: 32 });
     const bundleBytes = buildJsDosBundle(conf, filesToPack);
     pendingDosBundleRef.current = { bytes: bundleBytes, backend, title };
     pendingBw64ImportRef.current = null;
@@ -391,10 +405,23 @@ export const ExeRunnerSection: React.FC<ExeRunnerSectionProps> = ({
       pendingBw64ImportRef.current = null;
     }
 
-    const alreadyOpenOnBw64 = activeRunner === 'boxedwine64' && bw64Ready && !options.builtinProg;
-    if (alreadyOpenOnBw64) {
-      deliverPendingBw64Payload();
-      return;
+    if (activeRunner === 'boxedwine64' && bw64Ready) {
+      if (options.builtinProg) {
+        try {
+          const win = iframeRef.current?.contentWindow as (Window & { launchApp?: (prog: string) => void }) | null;
+          if (win && typeof win.launchApp === 'function') {
+            setActiveTitle(title);
+            win.launchApp(options.builtinProg);
+            setStatusNotice(`Switched live Wine64 session to ${title}.`);
+            return;
+          }
+        } catch {
+          // fall through to clean boot
+        }
+      } else {
+        deliverPendingBw64Payload();
+        return;
+      }
     }
 
     const prog = options.builtinProg || 'winefile.exe';
@@ -406,7 +433,7 @@ export const ExeRunnerSection: React.FC<ExeRunnerSectionProps> = ({
     setActiveIframeSrc(`/host/boxedwine64/Boxedwine64/wine64.html?chunked=1&p=${encodeURIComponent(prog)}&_r=${Date.now()}`);
     setStatusNotice(
       options.builtinProg
-        ? `Booting ${title} in Boxedwine64 (first launch downloads Wine64 rootfs, then mounts lazily)...`
+        ? `Booting ${title} in Boxedwine64 (cached runtime & lazy rootfs)...`
         : 'Booting Boxedwine64 (Wine64 x86/x64 WASM) — your file will auto-launch once Wine64 is ready.'
     );
   };
@@ -432,7 +459,14 @@ export const ExeRunnerSection: React.FC<ExeRunnerSectionProps> = ({
         const entryPath = targetExeRel.startsWith(strippedPrefix)
           ? targetExeRel.slice(strippedPrefix.length)
           : targetExeRel;
-        await launchInDosBox(entries, entryPath, stagedFolder.folderName, runner, cliArgs);
+        await launchInDosBox(
+          entries,
+          entryPath,
+          stagedFolder.folderName,
+          runner,
+          cliArgs,
+          inspection?.engine === 'dos-extender' ? 'max' : 'auto'
+        );
         return;
       }
 
@@ -490,7 +524,8 @@ export const ExeRunnerSection: React.FC<ExeRunnerSectionProps> = ({
         stagedFile.name,
         cleanExeTitle(stagedFile.name),
         runner,
-        cliArgs
+        cliArgs,
+        inspection.engine === 'dos-extender' ? 'max' : 'auto'
       );
       return;
     }
@@ -518,7 +553,8 @@ export const ExeRunnerSection: React.FC<ExeRunnerSectionProps> = ({
         entry.fileName,
         entry.title,
         entry.runner,
-        entry.args || ''
+        entry.args || '',
+        entry.inspection.engine === 'dos-extender' ? 'max' : 'auto'
       );
     } else {
       launchInBoxedWine(entry.title, { file });
@@ -544,35 +580,59 @@ export const ExeRunnerSection: React.FC<ExeRunnerSectionProps> = ({
     URL.revokeObjectURL(url);
   };
 
+  const syncIframeFullscreen = (active: boolean) => {
+    try {
+      iframeRef.current?.contentWindow?.postMessage(
+        { type: 'studymath:set-fullscreen', active },
+        window.location.origin
+      );
+    } catch {
+      // ignore
+    }
+  };
+
+  const enterFullscreen = async () => {
+    isFullscreenRef.current = true;
+    setIsFullscreen(true);
+    syncIframeFullscreen(true);
+    const el = stageRef.current as (HTMLDivElement & {
+      webkitRequestFullscreen?: () => Promise<void> | void;
+    }) | null;
+    try {
+      if (el?.requestFullscreen) {
+        await el.requestFullscreen();
+        nativeFsActiveRef.current = true;
+      } else if (el?.webkitRequestFullscreen) {
+        await el.webkitRequestFullscreen();
+        nativeFsActiveRef.current = true;
+      }
+    } catch {
+      // viewport fallback stays active (e.g. iOS Safari / Chrome on iPhone or cross-task activation)
+    }
+  };
+
+  const exitFullscreen = async () => {
+    nativeFsActiveRef.current = false;
+    isFullscreenRef.current = false;
+    setIsFullscreen(false);
+    syncIframeFullscreen(false);
+    const doc = document as Document & {
+      webkitFullscreenElement?: Element | null;
+      webkitExitFullscreen?: () => Promise<void> | void;
+    };
+    try {
+      if (doc.fullscreenElement && doc.exitFullscreen) await doc.exitFullscreen();
+      else if (doc.webkitFullscreenElement && doc.webkitExitFullscreen) await doc.webkitExitFullscreen();
+    } catch {
+      // ignore
+    }
+  };
+
   const handleToggleFullscreen = async () => {
-    if (!isFullscreen) {
-      setIsFullscreen(true);
-      const el = stageRef.current as (HTMLDivElement & {
-        webkitRequestFullscreen?: () => Promise<void> | void;
-      }) | null;
-      try {
-        if (el?.requestFullscreen) {
-          await el.requestFullscreen();
-          nativeFsActiveRef.current = true;
-        } else if (el?.webkitRequestFullscreen) {
-          await el.webkitRequestFullscreen();
-          nativeFsActiveRef.current = true;
-        }
-      } catch {
-        // viewport fallback stays active
-      }
+    if (!isFullscreenRef.current) {
+      await enterFullscreen();
     } else {
-      nativeFsActiveRef.current = false;
-      setIsFullscreen(false);
-      const doc = document as Document & {
-        webkitExitFullscreen?: () => Promise<void> | void;
-      };
-      try {
-        if (doc.fullscreenElement) await doc.exitFullscreen();
-        else if (doc.webkitExitFullscreen) await doc.webkitExitFullscreen();
-      } catch {
-        // ignore
-      }
+      await exitFullscreen();
     }
   };
 
@@ -638,7 +698,7 @@ export const ExeRunnerSection: React.FC<ExeRunnerSectionProps> = ({
           ref={stageRef}
           className={
             isFullscreen
-              ? 'fixed inset-0 z-50 h-[100dvh] w-[100dvw] bg-black flex flex-col overflow-hidden'
+              ? 'fixed inset-0 z-[9990] h-[100dvh] w-[100dvw] bg-black flex flex-col overflow-hidden'
               : 'rounded-2xl bg-[#0d111a] border border-white/[0.1] overflow-hidden flex flex-col'
           }
         >
@@ -708,6 +768,20 @@ export const ExeRunnerSection: React.FC<ExeRunnerSectionProps> = ({
 
                 <button
                   type="button"
+                  onClick={() => setShowControls((v) => !v)}
+                  title="Universal mobile touch & Bluetooth controller settings"
+                  className={`h-9 px-2.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap ${
+                    showControls
+                      ? 'bg-indigo-600/25 border border-indigo-400/50 text-indigo-200'
+                      : 'bg-white/[0.06] hover:bg-white/[0.12] text-slate-200'
+                  }`}
+                >
+                  <Gamepad2 className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">Controls</span>
+                </button>
+
+                <button
+                  type="button"
                   onClick={() => void handleToggleFullscreen()}
                   className="h-9 px-3.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold flex items-center gap-1.5 whitespace-nowrap"
                 >
@@ -718,9 +792,9 @@ export const ExeRunnerSection: React.FC<ExeRunnerSectionProps> = ({
                 <button
                   type="button"
                   onClick={() => {
+                    void exitFullscreen();
                     setActiveIframeSrc(null);
                     setActiveRunner(null);
-                    setIsFullscreen(false);
                     setStatusNotice(null);
                     setBw64Ready(false);
                   }}
@@ -737,16 +811,24 @@ export const ExeRunnerSection: React.FC<ExeRunnerSectionProps> = ({
           {isFullscreen && (
             <button
               type="button"
-              onClick={() => void handleToggleFullscreen()}
+              onClick={() => void exitFullscreen()}
               title="Exit fullscreen"
               aria-label="Exit fullscreen"
-              className="fixed top-[max(0.75rem,env(safe-area-inset-top))] right-[max(0.75rem,env(safe-area-inset-right))] z-[9999] pointer-events-auto w-10 h-10 rounded-full bg-black/80 hover:bg-black active:bg-neutral-900 text-white border border-white/35 backdrop-blur-md shadow-2xl flex items-center justify-center transition-colors"
+              className="fixed top-[max(0.75rem,env(safe-area-inset-top))] right-[max(0.75rem,env(safe-area-inset-right))] z-[9999] pointer-events-auto w-11 h-11 rounded-full bg-black/85 hover:bg-black active:bg-neutral-900 text-white border border-white/40 backdrop-blur-md shadow-2xl flex items-center justify-center transition-colors"
             >
               <X className="w-5 h-5" />
             </button>
           )}
 
-          <div className={isFullscreen ? 'relative z-0 flex-1 bg-black' : 'relative z-0 h-[70vh] min-h-[460px] bg-black'}>
+          <div className={isFullscreen ? 'relative z-0 flex-1 min-h-0 w-full h-full bg-black' : 'relative z-0 h-[70vh] min-h-[460px] bg-black'}>
+            <UniversalControlsOverlay
+              iframeRef={iframeRef}
+              isFullscreen={isFullscreen}
+              defaultPreset={activeRunner === 'boxedwine64' ? 'mouse' : 'dpad'}
+              defaultMoveScheme={activeRunner === 'boxedwine64' ? 'arrows' : 'wasd'}
+              showPanel={showControls}
+              onTogglePanel={() => setShowControls((v) => !v)}
+            />
 
             <iframe
               ref={iframeRef}
@@ -754,6 +836,7 @@ export const ExeRunnerSection: React.FC<ExeRunnerSectionProps> = ({
               src={activeIframeSrc}
               title={activeTitle}
               onLoad={() => {
+                syncIframeFullscreen(isFullscreenRef.current);
                 try {
                   iframeRef.current?.focus();
                 } catch {

@@ -21,13 +21,30 @@ export function buildDosExePlayerHtml(): string {
       width: 100%;
       height: 100%;
       overflow: hidden;
+      overscroll-behavior: none;
       background: #05070b;
       color: #e2e8f0;
       font-family: Inter, ui-sans-serif, system-ui, -apple-system, sans-serif;
     }
-    #dos {
+    #dos, #dos canvas {
       width: 100%;
       height: 100%;
+      touch-action: none !important;
+      -webkit-user-select: none;
+      user-select: none;
+    }
+    html.studymath-dos-fs, body.studymath-dos-fs {
+      overflow: hidden !important;
+      width: 100vw !important;
+      height: 100dvh !important;
+      background: #000 !important;
+    }
+    body.studymath-dos-fs #dos {
+      position: fixed !important;
+      inset: 0 !important;
+      width: 100vw !important;
+      height: 100dvh !important;
+      z-index: 10 !important;
     }
     #waiting {
       position: fixed;
@@ -84,8 +101,11 @@ export function buildDosExePlayerHtml(): string {
       }
 
       // Intercept inner fullscreen calls so StudyMath's top-right X exit button always stays on top
+      var localFs = false;
       var origReqFs = Element.prototype.requestFullscreen;
       var origWebkitReqFs = Element.prototype.webkitRequestFullscreen;
+      var origExitFs = Document.prototype.exitFullscreen;
+      var origWebkitExitFs = Document.prototype.webkitExitFullscreen;
       function ensureLocalExitBtn() {
         var btn = document.getElementById('__studymath_fs_x');
         if (!btn) {
@@ -94,14 +114,15 @@ export function buildDosExePlayerHtml(): string {
           btn.type = 'button';
           btn.setAttribute('aria-label', 'Exit fullscreen');
           btn.title = 'Exit fullscreen';
-          btn.textContent = '\u2715';
-          btn.style.cssText = 'position:fixed;top:max(12px,env(safe-area-inset-top));right:max(12px,env(safe-area-inset-right));z-index:2147483647;width:40px;height:40px;border-radius:9999px;border:1px solid rgba(255,255,255,0.4);background:rgba(0,0,0,0.82);color:#fff;font-size:18px;font-weight:700;display:flex;align-items:center;justify-content:center;cursor:pointer;box-shadow:0 8px 24px rgba(0,0,0,0.6);';
+          btn.textContent = '\\u2715';
+          btn.style.cssText = 'position:fixed;top:max(12px,env(safe-area-inset-top));right:max(12px,env(safe-area-inset-right));z-index:2147483647;width:44px;height:44px;border-radius:9999px;border:1px solid rgba(255,255,255,0.45);background:rgba(0,0,0,0.85);color:#fff;font-size:18px;font-weight:700;display:flex;align-items:center;justify-content:center;cursor:pointer;box-shadow:0 8px 24px rgba(0,0,0,0.65);backdrop-filter:blur(8px);';
           btn.addEventListener('click', function (e) {
             e.preventDefault();
             e.stopPropagation();
+            setLocalFs(false);
             try {
-              if (document.fullscreenElement && document.exitFullscreen) document.exitFullscreen();
-              else if (document.webkitFullscreenElement && document.webkitExitFullscreen) document.webkitExitFullscreen();
+              if (document.fullscreenElement && origExitFs) origExitFs.call(document);
+              else if (document.webkitFullscreenElement && origWebkitExitFs) origWebkitExitFs.call(document);
             } catch (err) {}
             notify({ type: 'studymath:exit-fullscreen' });
           });
@@ -113,27 +134,85 @@ export function buildDosExePlayerHtml(): string {
         var btn = document.getElementById('__studymath_fs_x');
         if (btn) btn.style.display = 'none';
       }
-      if (typeof origReqFs === 'function') {
-        Element.prototype.requestFullscreen = function (opts) {
-          if (notify({ type: 'studymath:request-fullscreen' })) return Promise.resolve();
-          var target = (this && this.tagName === 'CANVAS') ? document.documentElement : this;
-          return origReqFs.call(target, opts);
-        };
+      function setLocalFs(active) {
+        localFs = Boolean(active);
+        var method = localFs ? 'add' : 'remove';
+        try { document.documentElement.classList[method]('studymath-dos-fs'); } catch (e) {}
+        try { if (document.body) document.body.classList[method]('studymath-dos-fs'); } catch (e) {}
+        try { window.dispatchEvent(new Event('resize')); } catch (e) {}
+        if (!(window.parent && window.parent !== window)) {
+          if (localFs) ensureLocalExitBtn();
+          else if (!(document.fullscreenElement || document.webkitFullscreenElement)) hideLocalExitBtn();
+        }
       }
-      if (typeof origWebkitReqFs === 'function') {
-        Element.prototype.webkitRequestFullscreen = function () {
-          if (notify({ type: 'studymath:request-fullscreen' })) return;
+      Element.prototype.requestFullscreen = function (opts) {
+        if (window.parent && window.parent !== window) {
+          if (localFs) {
+            setLocalFs(false);
+            notify({ type: 'studymath:exit-fullscreen' });
+          } else {
+            setLocalFs(true);
+            notify({ type: 'studymath:request-fullscreen' });
+          }
+          return Promise.resolve();
+        }
+        if (typeof origReqFs === 'function') {
           var target = (this && this.tagName === 'CANVAS') ? document.documentElement : this;
-          return origWebkitReqFs.apply(target, arguments);
-        };
-      }
+          try {
+            var p = origReqFs.call(target, opts);
+            if (p && typeof p.catch === 'function') {
+              return p.catch(function () { setLocalFs(true); });
+            }
+            return Promise.resolve(p);
+          } catch (err) {
+            setLocalFs(true);
+            return Promise.resolve();
+          }
+        }
+        setLocalFs(!localFs);
+        return Promise.resolve();
+      };
+      Element.prototype.webkitRequestFullscreen = function () {
+        if (window.parent && window.parent !== window) {
+          if (localFs) {
+            setLocalFs(false);
+            notify({ type: 'studymath:exit-fullscreen' });
+          } else {
+            setLocalFs(true);
+            notify({ type: 'studymath:request-fullscreen' });
+          }
+          return;
+        }
+        if (typeof origWebkitReqFs === 'function') {
+          var target = (this && this.tagName === 'CANVAS') ? document.documentElement : this;
+          try { return origWebkitReqFs.apply(target, arguments); } catch (err) { setLocalFs(true); return; }
+        }
+        setLocalFs(!localFs);
+      };
+      Document.prototype.exitFullscreen = function () {
+        var wasLocal = localFs;
+        setLocalFs(false);
+        if (wasLocal && notify({ type: 'studymath:exit-fullscreen' })) return Promise.resolve();
+        if (typeof origExitFs === 'function' && document.fullscreenElement) {
+          try { return origExitFs.call(document); } catch (err) {}
+        }
+        return Promise.resolve();
+      };
+      Document.prototype.webkitExitFullscreen = function () {
+        var wasLocal = localFs;
+        setLocalFs(false);
+        if (wasLocal && notify({ type: 'studymath:exit-fullscreen' })) return;
+        if (typeof origWebkitExitFs === 'function' && document.webkitFullscreenElement) {
+          try { return origWebkitExitFs.apply(document, arguments); } catch (err) {}
+        }
+      };
       document.addEventListener('fullscreenchange', function () {
-        if (document.fullscreenElement || document.webkitFullscreenElement) ensureLocalExitBtn();
-        else hideLocalExitBtn();
+        if (document.fullscreenElement || document.webkitFullscreenElement) { setLocalFs(true); ensureLocalExitBtn(); }
+        else { if (!(window.parent && window.parent !== window)) setLocalFs(false); hideLocalExitBtn(); }
       });
       document.addEventListener('webkitfullscreenchange', function () {
-        if (document.fullscreenElement || document.webkitFullscreenElement) ensureLocalExitBtn();
-        else hideLocalExitBtn();
+        if (document.fullscreenElement || document.webkitFullscreenElement) { setLocalFs(true); ensureLocalExitBtn(); }
+        else { if (!(window.parent && window.parent !== window)) setLocalFs(false); hideLocalExitBtn(); }
       });
 
       function launchBundle(cfg) {
@@ -206,6 +285,8 @@ export function buildDosExePlayerHtml(): string {
         if (!data || typeof data !== 'object') return;
         if (data.type === 'studymath:dos-launch') {
           launchBundle(data);
+        } else if (data.type === 'studymath:set-fullscreen') {
+          setLocalFs(Boolean(data.active));
         }
       });
 
