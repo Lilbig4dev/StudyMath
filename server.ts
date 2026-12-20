@@ -2,10 +2,13 @@ import express from 'express';
 import http from 'node:http';
 import path from 'node:path';
 import fs from 'node:fs';
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
+import crypto from 'node:crypto';
+import os from 'node:os';
 import { Readable } from 'node:stream';
 import type { ReadableStream as WebReadableStream } from 'node:stream/web';
 import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 import {
   resolveSafeUpstreamUrl,
   isAllowedSoundboardMediaUrl,
@@ -21,6 +24,17 @@ import {
 import { attachDevscordWebSocketServer } from './src/server/devscordWsServer.ts';
 import { AuthStore, type AuthUser } from './src/server/authStore.ts';
 import { attachPresenceWebSocketServer } from './src/server/presenceWsServer.ts';
+import {
+  buildUpstreamActionParams,
+  decodeSoundboardCursor,
+  detectAudioContentType,
+  extractNextCursor,
+  normalizeSoundboardResult,
+  resolveAudioByteRange,
+  type SoundboardFilter,
+} from './src/server/soundboardApi.ts';
+import { SoundboardStore } from './src/server/soundboardStore.ts';
+import { attachSoundboardWebSocketServer } from './src/server/soundboardWsServer.ts';
 import { buildEmuPlayerHtml } from './src/server/emuPlayerHtml.ts';
 import { buildDosExePlayerHtml } from './src/server/dosExePlayerHtml.ts';
 import {
@@ -327,28 +341,6 @@ function upstreamHeaders(source: GameSourceId, reqHeaders?: express.Request['hea
   return headers;
 }
 
-function normalizeSoundboardResult(raw: unknown): Array<{
-  id: number;
-  title: string;
-  category: string;
-  preview: string;
-  username: string;
-  taps: number;
-}> {
-  if (!Array.isArray(raw)) return [];
-  return raw
-    .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
-    .map((s) => ({
-      id: Number(s.id || 0),
-      title: String(s.filename || `Sound #${s.id || 0}`),
-      category: String(s.category || 'memes'),
-      preview: String(s.previewimage || ''),
-      username: String(s.username || 'community'),
-      taps: Number(s.ranked_tap_count || 0),
-    }))
-    .filter((s) => Number.isInteger(s.id) && s.id > 0);
-}
-
 async function startServer() {
   const app = express();
   app.disable('x-powered-by');
@@ -379,6 +371,8 @@ async function startServer() {
   const SESSION_COOKIE = 'studymath_session';
   const devscordWs = attachDevscordWebSocketServer(httpServer);
   const presenceWs = attachPresenceWebSocketServer(httpServer, authStore, SESSION_COOKIE);
+  const soundboardStore = new SoundboardStore();
+  const soundboardWs = attachSoundboardWebSocketServer(httpServer);
 
   // Security helpers for auth & owner routes
   const parseCookie = (header: string | undefined, name: string): string | null => {
@@ -1308,12 +1302,122 @@ async function startServer() {
   });
 
   // ---------------------------------------------------------------------------
-  // 3. SOUNDBOARD: online-soundboard.com
+  // 3. SOUNDBOARD: online-soundboard.com + community uploads
   // ---------------------------------------------------------------------------
+  const soundboardUploadParser = express.json({ limit: '24mb' });
+
+  app.get('/api/soundboard/custom', noStorePrivate, (req, res) => {
+    const category = String(req.query.category || '').trim().toLowerCase();
+    const q = String(req.query.q || '').trim().slice(0, 100);
+    res.json({
+      sounds: soundboardStore.list({ category, query: q }),
+    });
+  });
+
+  app.post(
+    '/api/soundboard/custom',
+    noStorePrivate,
+    requireCsrf,
+    requireAuth,
+    soundboardUploadParser,
+    (req, res) => {
+      try {
+        const authUser = (req as express.Request & { authUser: AuthUser }).authUser;
+        const body = (req.body || {}) as {
+          title?: unknown;
+          category?: unknown;
+          audioDataUrl?: unknown;
+          imageDataUrl?: unknown;
+        };
+        const result = soundboardStore.create({
+          title: body.title,
+          category: body.category,
+          audioDataUrl: body.audioDataUrl,
+          imageDataUrl: body.imageDataUrl,
+          username: authUser.username,
+          userKey: authUser.userKey,
+        });
+        if (!result.ok) {
+          res.status(result.status).json({ error: result.error });
+          return;
+        }
+        soundboardWs.broadcastCustomAdded(result.sound);
+        res.status(201).json({ sound: result.sound });
+      } catch {
+        res.status(500).json({ error: 'Failed to save uploaded sound.' });
+      }
+    }
+  );
+
+  app.post('/api/soundboard/custom/:id/tap', noStorePrivate, requireCsrf, (req, res) => {
+    const id = String(req.params.id || '');
+    if (!/^c_[a-zA-Z0-9_-]{8,40}$/.test(id)) {
+      res.status(400).json({ error: 'Invalid sound ID' });
+      return;
+    }
+    const taps = soundboardStore.recordTap(id);
+    if (taps === null) {
+      res.status(404).json({ error: 'Sound not found' });
+      return;
+    }
+    soundboardWs.broadcastCustomTap(id, taps);
+    res.json({ taps });
+  });
+
+  app.delete('/api/soundboard/custom/:id', noStorePrivate, requireCsrf, requireAuth, (req, res) => {
+    const id = String(req.params.id || '');
+    if (!/^c_[a-zA-Z0-9_-]{8,40}$/.test(id)) {
+      res.status(400).json({ error: 'Invalid sound ID' });
+      return;
+    }
+    const authUser = (req as express.Request & { authUser: AuthUser }).authUser;
+    const result = soundboardStore.delete(id, authUser.userKey, authUser.isOwner);
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    soundboardWs.broadcastCustomDeleted(id);
+    res.json({ ok: true });
+  });
+
+  app.get('/api/soundboard/custom/:id/audio', (req, res) => {
+    const id = String(req.params.id || '');
+    if (!/^c_[a-zA-Z0-9_-]{8,40}$/.test(id)) {
+      res.status(400).end();
+      return;
+    }
+    const entry = soundboardStore.getAudioFile(id);
+    if (!entry) {
+      res.status(404).end();
+      return;
+    }
+    res.setHeader('Content-Type', entry.mime);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'public, max-age=86400');
+    res.sendFile(entry.path);
+  });
+
+  app.get('/api/soundboard/custom/:id/preview', (req, res) => {
+    const id = String(req.params.id || '');
+    if (!/^c_[a-zA-Z0-9_-]{8,40}$/.test(id)) {
+      res.status(400).end();
+      return;
+    }
+    const entry = soundboardStore.getPreviewFile(id);
+    if (!entry) {
+      res.status(404).end();
+      return;
+    }
+    res.setHeader('Content-Type', entry.mime);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'public, max-age=86400');
+    res.sendFile(entry.path);
+  });
+
   app.get('/api/soundboard/feed', async (req, res) => {
-    const filter = String(req.query.filter || 'all_time');
+    const filter = String(req.query.filter || 'all_time') as SoundboardFilter;
     const category = String(req.query.category || '').toLowerCase();
-    const pageNum = Math.max(1, Math.min(50, Number.parseInt(String(req.query.page || '1'), 10) || 1));
+    const cursor = decodeSoundboardCursor(req.query.cursor);
 
     if (!ALLOWED_SB_FILTERS.has(filter) || !ALLOWED_SB_CATEGORIES.has(category)) {
       res.status(400).json({ error: 'Invalid soundboard filter or category' });
@@ -1321,12 +1425,12 @@ async function startServer() {
     }
 
     try {
-      const params = new URLSearchParams({
+      const { params, feedSeed, feedTimestamp } = buildUpstreamActionParams({
         action: 'get-video-data',
         filter,
-        page: String(pageNum),
+        category: category || undefined,
+        cursor,
       });
-      if (category) params.set('category', category);
 
       const upstream = await fetch('https://online-soundboard.com/api/action', {
         method: 'POST',
@@ -1343,11 +1447,26 @@ async function startServer() {
         return;
       }
 
-      const data = (await upstream.json()) as { has_more?: boolean; result?: unknown };
-      res.setHeader('Cache-Control', 'public, max-age=60');
+      const rawText = await upstream.text();
+      const data = JSON.parse(rawText) as {
+        has_more?: boolean;
+        result?: unknown[];
+        next_pool_cursor?: { hot?: unknown; id?: unknown };
+      };
+      const sounds = normalizeSoundboardResult(data.result);
+      const { nextCursor, hasMore } = extractNextCursor({
+        rawText,
+        parsed: data,
+        filter,
+        feedSeed,
+        feedTimestamp,
+      });
+
+      res.setHeader('Cache-Control', 'no-store');
       res.json({
-        hasMore: Boolean(data.has_more),
-        sounds: normalizeSoundboardResult(data.result),
+        hasMore,
+        nextCursor,
+        sounds,
       });
     } catch {
       res.status(502).json({ error: 'Could not reach online-soundboard.com' });
@@ -1356,11 +1475,11 @@ async function startServer() {
 
   app.get('/api/soundboard/search', async (req, res) => {
     const q = String(req.query.q || '').trim().slice(0, 100);
-    const filter = String(req.query.filter || 'all_time');
-    const pageNum = Math.max(1, Math.min(20, Number.parseInt(String(req.query.page || '1'), 10) || 1));
+    const filter = String(req.query.filter || 'all_time') as SoundboardFilter;
+    const cursor = decodeSoundboardCursor(req.query.cursor);
 
     if (!q) {
-      res.json({ hasMore: false, sounds: [] });
+      res.json({ hasMore: false, nextCursor: null, sounds: [] });
       return;
     }
     if (!ALLOWED_SB_FILTERS.has(filter)) {
@@ -1369,11 +1488,11 @@ async function startServer() {
     }
 
     try {
-      const params = new URLSearchParams({
+      const { params, feedSeed, feedTimestamp } = buildUpstreamActionParams({
         action: 'search-video-data',
         filter,
-        search_text: q,
-        page: String(pageNum),
+        searchText: q,
+        cursor,
       });
 
       const upstream = await fetch('https://online-soundboard.com/api/action', {
@@ -1391,10 +1510,26 @@ async function startServer() {
         return;
       }
 
-      const data = (await upstream.json()) as { has_more?: boolean; result?: unknown };
+      const rawText = await upstream.text();
+      const data = JSON.parse(rawText) as {
+        has_more?: boolean;
+        result?: unknown[];
+        next_pool_cursor?: { hot?: unknown; id?: unknown };
+      };
+      const sounds = normalizeSoundboardResult(data.result);
+      const { nextCursor, hasMore } = extractNextCursor({
+        rawText,
+        parsed: data,
+        filter,
+        feedSeed,
+        feedTimestamp,
+      });
+
+      res.setHeader('Cache-Control', 'no-store');
       res.json({
-        hasMore: Boolean(data.has_more),
-        sounds: normalizeSoundboardResult(data.result),
+        hasMore,
+        nextCursor,
+        sounds,
       });
     } catch {
       res.status(502).json({ error: 'Soundboard search failed' });
@@ -1446,52 +1581,175 @@ async function startServer() {
     }
   });
 
-  app.get('/api/soundboard/audio/:id', async (req, res) => {
-    const id = String(req.params.id || '');
-    if (!/^\d{1,10}$/.test(id)) {
-      res.status(400).json({ error: 'Invalid sound ID' });
-      return;
-    }
+  const execFileAsync = promisify(execFile);
+  const MAX_SB_AUDIO_CACHE_ENTRIES = 120;
+  const MAX_SB_AUDIO_CACHE_BYTES = 48 * 1024 * 1024;
+  const SB_AUDIO_CACHE_TTL_MS = 10 * 60 * 1000;
+  const sbAudioCache = new Map<string, { buf: Buffer; contentType: string; expiresAt: number }>();
+  const sbAudioInflight = new Map<string, Promise<{ buf: Buffer; contentType: string }>>();
+  let sbAudioCacheBytes = 0;
 
+  const getCachedSoundboardAudio = (id: string) => {
+    const entry = sbAudioCache.get(id);
+    if (!entry) return null;
+    if (Date.now() > entry.expiresAt) {
+      sbAudioCache.delete(id);
+      sbAudioCacheBytes -= entry.buf.byteLength;
+      return null;
+    }
+    // Refresh LRU order
+    sbAudioCache.delete(id);
+    sbAudioCache.set(id, entry);
+    return entry;
+  };
+
+  const setCachedSoundboardAudio = (id: string, buf: Buffer, contentType: string) => {
+    if (buf.byteLength > 8 * 1024 * 1024) return;
+    const prev = sbAudioCache.get(id);
+    if (prev) {
+      sbAudioCache.delete(id);
+      sbAudioCacheBytes -= prev.buf.byteLength;
+    }
+    while (
+      (sbAudioCache.size >= MAX_SB_AUDIO_CACHE_ENTRIES ||
+        sbAudioCacheBytes + buf.byteLength > MAX_SB_AUDIO_CACHE_BYTES) &&
+      sbAudioCache.size > 0
+    ) {
+      const oldestKey = sbAudioCache.keys().next().value;
+      if (!oldestKey) break;
+      const oldest = sbAudioCache.get(oldestKey);
+      sbAudioCache.delete(oldestKey);
+      if (oldest) sbAudioCacheBytes -= oldest.buf.byteLength;
+    }
+    sbAudioCache.set(id, {
+      buf,
+      contentType,
+      expiresAt: Date.now() + SB_AUDIO_CACHE_TTL_MS,
+    });
+    sbAudioCacheBytes += buf.byteLength;
+  };
+
+  const remuxMp4AudioFaststart = async (inputBuf: Buffer): Promise<Buffer> => {
+    const token = crypto.randomBytes(8).toString('hex');
+    const inPath = path.join(os.tmpdir(), `sb_in_${token}.mp4`);
+    const outPath = path.join(os.tmpdir(), `sb_out_${token}.m4a`);
     try {
+      await fs.promises.writeFile(inPath, inputBuf);
+      await execFileAsync(
+        'ffmpeg',
+        ['-y', '-v', 'error', '-i', inPath, '-vn', '-c:a', 'copy', '-movflags', '+faststart', '-f', 'mp4', outPath],
+        { timeout: 6000 }
+      );
+      const outBuf = await fs.promises.readFile(outPath);
+      if (outBuf.length >= 64) {
+        return outBuf;
+      }
+      return inputBuf;
+    } catch {
+      return inputBuf;
+    } finally {
+      await fs.promises.unlink(inPath).catch(() => {});
+      await fs.promises.unlink(outPath).catch(() => {});
+    }
+  };
+
+  const loadNormalizedSoundboardAudio = async (
+    id: string
+  ): Promise<{ buf: Buffer; contentType: string }> => {
+    const cached = getCachedSoundboardAudio(id);
+    if (cached) return { buf: cached.buf, contentType: cached.contentType };
+
+    const existing = sbAudioInflight.get(id);
+    if (existing) return existing;
+
+    const task = (async () => {
       const signRes = await fetch(`https://online-soundboard.com/api/signed-url/${id}`, {
         method: 'POST',
         headers: { 'User-Agent': UA },
         signal: AbortSignal.timeout(10000),
       });
       if (!signRes.ok) {
-        res.status(502).json({ error: `Could not sign audio ${id}` });
-        return;
+        throw new Error(`sign_status:${signRes.status}`);
       }
       const signed = (await signRes.json()) as { url?: string };
       if (!signed.url || !isAllowedSoundboardMediaUrl(signed.url)) {
-        res.status(502).json({ error: 'Invalid upstream audio URL' });
-        return;
-      }
-
-      const audioHeaders: Record<string, string> = { 'User-Agent': UA };
-      if (typeof req.headers.range === 'string') {
-        audioHeaders.Range = req.headers.range;
+        throw new Error('invalid_signed_url');
       }
 
       const audioRes = await fetch(signed.url, {
-        headers: audioHeaders,
+        headers: { 'User-Agent': UA },
         signal: AbortSignal.timeout(15000),
       });
-      if (!audioRes.ok && audioRes.status !== 206) {
-        res.status(audioRes.status).end();
+      if (!audioRes.ok) {
+        throw new Error(`cdn_status:${audioRes.status}`);
+      }
+
+      const upstreamCt = audioRes.headers.get('content-type') || '';
+      let buf: Buffer = Buffer.from(await audioRes.arrayBuffer());
+      if (buf.byteLength === 0 || buf.byteLength > 20 * 1024 * 1024) {
+        throw new Error('invalid_audio_size');
+      }
+
+      let contentType = detectAudioContentType(buf, signed.url, upstreamCt);
+      const isFtypContainer = buf.length >= 8 && buf.subarray(4, 8).toString('ascii') === 'ftyp';
+      const isVideoMp4 =
+        upstreamCt.toLowerCase().startsWith('video/') ||
+        signed.url.split('?')[0].toLowerCase().endsWith('.mp4');
+
+      // Strip video track & move moov atom to byte 0 so mobile/Safari/Chrome play instantly as pure audio/mp4
+      if (isFtypContainer && (isVideoMp4 || upstreamCt.toLowerCase() === 'audio/mpeg')) {
+        buf = await remuxMp4AudioFaststart(buf);
+        contentType = detectAudioContentType(buf, '.m4a', 'audio/mp4');
+      }
+
+      setCachedSoundboardAudio(id, buf, contentType);
+      return { buf, contentType };
+    })();
+
+    sbAudioInflight.set(id, task);
+    try {
+      return await task;
+    } finally {
+      sbAudioInflight.delete(id);
+    }
+  };
+
+  app.get('/api/soundboard/audio/:id', async (req, res) => {
+    const id = String(req.params.id || '');
+    if (!/^\d{1,12}$/.test(id)) {
+      res.status(400).json({ error: 'Invalid sound ID' });
+      return;
+    }
+
+    try {
+      const { buf, contentType } = await loadNormalizedSoundboardAudio(id);
+      const total = buf.byteLength;
+      const rangeHeader = typeof req.headers.range === 'string' ? req.headers.range : undefined;
+      const range = resolveAudioByteRange(rangeHeader, total);
+
+      res.setHeader('Content-Type', contentType);
+      res.setHeader('Accept-Ranges', 'bytes');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Cache-Control', 'public, max-age=600');
+
+      if (range === 'unsatisfiable') {
+        res.status(416);
+        res.setHeader('Content-Range', `bytes */${total}`);
+        res.end();
         return;
       }
 
-      const ct = audioRes.headers.get('content-type') || 'audio/mp4';
-      res.status(audioRes.status);
-      res.setHeader('Content-Type', ct);
-      res.setHeader('Accept-Ranges', 'bytes');
-      res.setHeader('Cache-Control', 'public, max-age=600');
-      const cr = audioRes.headers.get('content-range');
-      if (cr) res.setHeader('Content-Range', cr);
+      if (range) {
+        const chunk = buf.subarray(range.start, range.end + 1);
+        res.status(206);
+        res.setHeader('Content-Range', `bytes ${range.start}-${range.end}/${total}`);
+        res.setHeader('Content-Length', String(chunk.byteLength));
+        res.send(chunk);
+        return;
+      }
 
-      const buf = Buffer.from(await audioRes.arrayBuffer());
+      res.status(200);
+      res.setHeader('Content-Length', String(total));
       res.send(buf);
     } catch {
       res.status(502).json({ error: 'Audio stream error' });

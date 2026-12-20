@@ -43,12 +43,15 @@ export interface CatalogPayload {
 }
 
 export interface SoundboardItem {
-  id: number;
+  id: number | string;
+  source?: 'online' | 'custom';
   title: string;
   category: string;
   preview: string;
   username: string;
+  userKey?: string;
   taps: number;
+  createdAt?: string;
 }
 
 export type SortMode = 'popular' | 'az' | 'za' | 'sources';
