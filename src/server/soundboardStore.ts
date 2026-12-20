@@ -28,7 +28,7 @@ export interface CustomSoundPublic {
   createdAt: string;
 }
 
-const DEFAULT_DATA_DIR = path.resolve(process.cwd(), 'data');
+const DEFAULT_DATA_DIR = path.resolve('/tmp'(), 'data');
 const MAX_AUDIO_BYTES = 15 * 1024 * 1024; // 15 MB
 const MAX_IMAGE_BYTES = 3 * 1024 * 1024; // 3 MB
 const MAX_TITLE_LEN = 80;
