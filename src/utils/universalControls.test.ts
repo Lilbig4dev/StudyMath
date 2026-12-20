@@ -73,6 +73,18 @@ describe('universalControls', () => {
     });
     assert.deepEqual(snapHeld.mouseButtons, [0]);
 
+    // When trigger drops below 0.25 upon release, it must immediately release with zero auto-spam
+    const padReleased = {
+      ...padWithLightNoise,
+      buttons: Array.from({ length: 16 }, (_, idx) =>
+        idx === 7 ? { pressed: false, value: 0.15 } : { pressed: false, value: 0 }
+      ),
+    };
+    const snapReleased = mapGamepadStateToActions(padReleased, {
+      prevHeldMouse: new Set([0]),
+    });
+    assert.deepEqual(snapReleased.mouseButtons, []);
+
     // Right stick ONLY turns camera, zero movement keys
     const rightStickOnly = mapGamepadStateToActions({
       id: 'PS5 DualSense',
@@ -83,5 +95,16 @@ describe('universalControls', () => {
     assert.equal(rightStickOnly.heldKeys.length, 0);
     assert.ok(rightStickOnly.lookDx < 0);
     assert.ok(rightStickOnly.lookDy > 0);
+
+    // 6-axis controller where right stick is axes 2 and 3
+    const sixAxisPad = mapGamepadStateToActions({
+      id: 'Xbox Wireless Controller',
+      connected: true,
+      axes: [0, 0, 0.75, -0.6, 0, 0],
+      buttons: Array.from({ length: 16 }, () => ({ pressed: false, value: 0 })),
+    });
+    assert.equal(sixAxisPad.heldKeys.length, 0);
+    assert.ok(sixAxisPad.lookDx > 0);
+    assert.ok(sixAxisPad.lookDy < 0);
   });
 });
