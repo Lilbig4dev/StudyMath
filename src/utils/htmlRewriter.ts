@@ -690,14 +690,43 @@ export function rewriteGameHtml(html: string, source: GameSourceId): string {
     );
     const bwHelper = `<script data-studymath-bw64="1">(function(){
 var notified=false;
+var rangeWarned=false;
+function notifyRangeFailed(){
+  if(rangeWarned)return;
+  rangeWarned=true;
+  try{
+    if(window.parent&&window.parent!==window){
+      window.parent.postMessage({type:"studymath:bw64-range-failed"},window.location.origin);
+    }
+  }catch(e){}
+}
+var origErr=console.error;
+console.error=function(){
+  try{
+    var txt=Array.prototype.slice.call(arguments).join(" ");
+    if(/fszipurl:\s*range fetch FAILED/i.test(txt))notifyRangeFailed();
+  }catch(e){}
+  return origErr?origErr.apply(this,arguments):undefined;
+};
+var origLog=console.log;
+console.log=function(){
+  try{
+    var txt=Array.prototype.slice.call(arguments).join(" ");
+    if(/fszipurl:\s*range fetch FAILED/i.test(txt))notifyRangeFailed();
+  }catch(e){}
+  return origLog?origLog.apply(this,arguments):undefined;
+};
 var timer=setInterval(function(){
   try{
+    var outEl=document.getElementById("output");
+    if(outEl&&typeof outEl.value==="string"&&/fszipurl:\s*range fetch FAILED/i.test(outEl.value)){
+      notifyRangeFailed();
+    }
     if(window.Module&&typeof window.Module.ccall==="function"&&typeof window.Module.FS==="object"){
       var ready=0;
       try{ready=window.Module.ccall("bw64_session_ready","number",[],[]);}catch(e){}
       if(ready===1&&!notified){
         notified=true;
-        clearInterval(timer);
         if(window.parent&&window.parent!==window){
           window.parent.postMessage({type:"studymath:bw64-ready"},window.location.origin);
         }

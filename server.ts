@@ -25,6 +25,11 @@ import {
   GAME_FRAME_ISOLATION_HEADERS,
   getTopLevelIsolationHeaders,
 } from './src/server/isolationHeaders.ts';
+import {
+  expectedRangeLength,
+  isImmutableBinaryAssetPath,
+  parseByteRange,
+} from './src/server/rangeUtils.ts';
 import { isAllowedVideoUrl, parseVideoLink } from './src/utils/videoLinkParser.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -200,6 +205,41 @@ function setCachedBundleAsset(key: string, buf: Buffer, contentType: string) {
   dosZoneBundleBytes += buf.byteLength;
 }
 
+// Bounded in-memory LRU cache for small verified byte-range slices (e.g. Boxedwine64 512 KB blocks)
+const RANGE_CHUNK_MAX_ITEM_BYTES = 2 * 1024 * 1024;
+const RANGE_CHUNK_MAX_TOTAL_BYTES = 32 * 1024 * 1024;
+const rangeChunkCache = new Map<string, { buf: Buffer; contentType: string; contentRange: string; status: number }>();
+let rangeChunkBytes = 0;
+
+function getCachedRangeChunk(key: string) {
+  const hit = rangeChunkCache.get(key);
+  if (!hit) return null;
+  rangeChunkCache.delete(key);
+  rangeChunkCache.set(key, hit);
+  return hit;
+}
+
+function setCachedRangeChunk(
+  key: string,
+  entry: { buf: Buffer; contentType: string; contentRange: string; status: number }
+) {
+  if (entry.buf.byteLength > RANGE_CHUNK_MAX_ITEM_BYTES) return;
+  const prev = rangeChunkCache.get(key);
+  if (prev) {
+    rangeChunkBytes -= prev.buf.byteLength;
+    rangeChunkCache.delete(key);
+  }
+  while (rangeChunkBytes + entry.buf.byteLength > RANGE_CHUNK_MAX_TOTAL_BYTES && rangeChunkCache.size > 0) {
+    const oldestKey = rangeChunkCache.keys().next().value;
+    if (!oldestKey) break;
+    const evicted = rangeChunkCache.get(oldestKey);
+    if (evicted) rangeChunkBytes -= evicted.buf.byteLength;
+    rangeChunkCache.delete(oldestKey);
+  }
+  rangeChunkCache.set(key, entry);
+  rangeChunkBytes += entry.buf.byteLength;
+}
+
 function resolveBinaryContentType(source: GameSourceId, cleanPath: string, upstreamType: string): string {
   const pathOnly = cleanPath.split('?')[0].toLowerCase();
   if (pathOnly.endsWith('.wasm') || pathOnly.endsWith('.wasm.ea')) return 'application/wasm';
@@ -280,6 +320,7 @@ function upstreamHeaders(source: GameSourceId, reqHeaders?: express.Request['hea
   }
   if (reqHeaders?.range && typeof reqHeaders.range === 'string') {
     headers.Range = reqHeaders.range;
+    headers['Accept-Encoding'] = 'identity';
   }
   return headers;
 }
@@ -416,6 +457,29 @@ async function startServer() {
     }
 
     const hasRangeHeader = typeof req.headers.range === 'string';
+    const isBinaryPath = isImmutableBinaryAssetPath(target.cleanPath);
+    const parsedReqRange = hasRangeHeader ? parseByteRange(req.headers.range as string) : null;
+    const rangeCacheKey =
+      req.method === 'GET' && hasRangeHeader && parsedReqRange
+        ? `${target.source}:${target.cleanPath}:${String(req.headers.range).trim().toLowerCase()}`
+        : null;
+    if (rangeCacheKey) {
+      const hit = getCachedRangeChunk(rangeCacheKey);
+      if (hit) {
+        res.status(hit.status);
+        res.setHeader('Content-Type', hit.contentType);
+        res.setHeader('Content-Range', hit.contentRange);
+        res.setHeader('Accept-Ranges', 'bytes');
+        res.setHeader('Content-Encoding', 'identity');
+        res.setHeader('Cache-Control', 'public, max-age=86400, no-transform');
+        res.setHeader('X-Accel-Buffering', 'no');
+        res.setHeader('Access-Control-Expose-Headers', 'Content-Range, Content-Length, Accept-Ranges');
+        res.setHeader('Vary', 'Range');
+        res.setHeader('Content-Length', String(hit.buf.byteLength));
+        res.end(hit.buf);
+        return;
+      }
+    }
     if (req.method === 'GET' && !hasRangeHeader) {
       if (target.source === 'doszone') {
         const cachedPage = getCachedDosZonePage(target.cleanPath);
@@ -521,9 +585,11 @@ async function startServer() {
         }
         upstream = manualRes!;
       } else {
+        const reqHdrs = upstreamHeaders(target.source, req.headers);
+        if (isBinaryPath) reqHdrs['Accept-Encoding'] = 'identity';
         upstream = await fetch(target.url, {
           method: req.method === 'HEAD' ? 'HEAD' : 'GET',
-          headers: upstreamHeaders(target.source, req.headers),
+          headers: reqHdrs,
           redirect: 'follow',
           signal: connectAbort.signal,
         });
@@ -548,8 +614,16 @@ async function startServer() {
         const cr = upstream.headers.get('content-range');
         const dl = upstream.headers.get('x-download-url');
         res.setHeader('Content-Type', ct);
+        if (isBinaryPath || hasRangeHeader) {
+          res.setHeader('Cache-Control', 'public, max-age=86400, no-transform');
+          res.setHeader('Content-Encoding', 'identity');
+          res.setHeader('X-Accel-Buffering', 'no');
+          res.setHeader('Access-Control-Expose-Headers', 'Content-Range, Content-Length, Accept-Ranges');
+          res.setHeader('Accept-Ranges', ar || 'bytes');
+        } else if (ar) {
+          res.setHeader('Accept-Ranges', ar);
+        }
         if (cl && !ce) res.setHeader('Content-Length', cl);
-        if (ar) res.setHeader('Accept-Ranges', ar);
         if (cr) res.setHeader('Content-Range', cr);
         if (dl) res.setHeader('X-Download-URL', dl);
         res.end();
@@ -682,8 +756,18 @@ async function startServer() {
       res.setHeader('Content-Type', resolvedCt);
       res.setHeader(
         'Cache-Control',
-        target.source.startsWith('doszone-') ? 'public, max-age=86400' : 'public, max-age=3600'
+        isBinaryPath || hasRangeHeader
+          ? 'public, max-age=86400, no-transform'
+          : target.source.startsWith('doszone-')
+            ? 'public, max-age=86400'
+            : 'public, max-age=3600'
       );
+      if (isBinaryPath || hasRangeHeader) {
+        res.setHeader('Content-Encoding', 'identity');
+        res.setHeader('X-Accel-Buffering', 'no');
+        res.setHeader('Access-Control-Expose-Headers', 'Content-Range, Content-Length, Accept-Ranges');
+        res.setHeader('Vary', 'Range');
+      }
       if (isIsolatedWasmAsset || target.source === 'playtab-play') {
         res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
       }
@@ -695,9 +779,77 @@ async function startServer() {
       const contentRange = upstream.headers.get('content-range');
       if (contentRange) res.setHeader('Content-Range', contentRange);
       const acceptRanges = upstream.headers.get('accept-ranges');
-      if (acceptRanges) res.setHeader('Accept-Ranges', acceptRanges);
+      if (acceptRanges || isBinaryPath || hasRangeHeader) {
+        res.setHeader('Accept-Ranges', acceptRanges || 'bytes');
+      }
       const downloadUrl = upstream.headers.get('x-download-url');
       if (downloadUrl) res.setHeader('X-Download-URL', downloadUrl);
+
+      // Guaranteed exact-length delivery for byte-range requests (fixes short reads/truncations behind CDNs & reverse proxies)
+      if (hasRangeHeader && req.method === 'GET' && parsedReqRange) {
+        const expectedLen = expectedRangeLength(parsedReqRange, contentRange);
+        const canBufferRange = expectedLen !== null && expectedLen > 0 && expectedLen <= 4 * 1024 * 1024;
+        if (canBufferRange) {
+          let buf = Buffer.from(await upstream.arrayBuffer());
+          let finalStatus = upstream.status;
+          let finalContentRange = contentRange || '';
+
+          // Handle upstream ignoring Range and sending 200 full body
+          if (upstream.status === 200 && parsedReqRange.end !== null && buf.byteLength > parsedReqRange.start) {
+            const sliceEnd = Math.min(buf.byteLength, parsedReqRange.end + 1);
+            const totalLen = buf.byteLength;
+            buf = buf.subarray(parsedReqRange.start, sliceEnd);
+            finalStatus = 206;
+            finalContentRange = `bytes ${parsedReqRange.start}-${sliceEnd - 1}/${totalLen}`;
+          }
+
+          // Retry up to 2 times if the upstream stream returned fewer bytes than promised
+          for (let attempt = 1; attempt <= 2 && buf.byteLength !== expectedLen; attempt++) {
+            const retryHdrs = upstreamHeaders(target.source, req.headers);
+            retryHdrs['Accept-Encoding'] = 'identity';
+            const retryRes = await fetch(target.url, {
+              method: 'GET',
+              headers: retryHdrs,
+              redirect: 'follow',
+              signal: AbortSignal.timeout(20000),
+            });
+            if (!retryRes.ok && retryRes.status !== 206) continue;
+            let retryBuf = Buffer.from(await retryRes.arrayBuffer());
+            const retryCr = retryRes.headers.get('content-range') || '';
+            if (retryRes.status === 200 && parsedReqRange.end !== null && retryBuf.byteLength > parsedReqRange.start) {
+              const sliceEnd = Math.min(retryBuf.byteLength, parsedReqRange.end + 1);
+              const totalLen = retryBuf.byteLength;
+              retryBuf = retryBuf.subarray(parsedReqRange.start, sliceEnd);
+              finalStatus = 206;
+              finalContentRange = `bytes ${parsedReqRange.start}-${sliceEnd - 1}/${totalLen}`;
+            } else {
+              finalStatus = retryRes.status;
+              if (retryCr) finalContentRange = retryCr;
+            }
+            if (retryBuf.byteLength === expectedLen || retryBuf.byteLength > buf.byteLength) {
+              buf = retryBuf;
+            }
+          }
+
+          if (buf.byteLength !== expectedLen) {
+            res.status(502).end();
+            return;
+          }
+          if (rangeCacheKey && finalContentRange) {
+            setCachedRangeChunk(rangeCacheKey, {
+              buf,
+              contentType: resolvedCt,
+              contentRange: finalContentRange,
+              status: finalStatus,
+            });
+          }
+          res.status(finalStatus);
+          if (finalContentRange) res.setHeader('Content-Range', finalContentRange);
+          res.setHeader('Content-Length', String(buf.byteLength));
+          res.end(buf);
+          return;
+        }
+      }
 
       if (isPatchedPlayTabJs) {
         const jsText = patchPlayTabPs2Js(await upstream.text());

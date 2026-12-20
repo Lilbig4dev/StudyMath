@@ -108,6 +108,7 @@ export const ExeRunnerSection: React.FC<ExeRunnerSectionProps> = ({
   // Pending payloads to hand off to same-origin runner iframe once ready
   const pendingDosBundleRef = useRef<{ bytes: Uint8Array; backend: 'dosbox' | 'dosbox-x'; title: string } | null>(null);
   const pendingBw64ImportRef = useRef<{ file?: File; folderFiles?: File[]; folderName?: string; sent?: boolean } | null>(null);
+  const bw64NoRangeFallbackRef = useRef(false);
   const activeEntryRef = useRef<string | null>(null);
 
   useEffect(() => {
@@ -231,6 +232,28 @@ export const ExeRunnerSection: React.FC<ExeRunnerSectionProps> = ({
       } else if (type === 'studymath:bw64-ready') {
         setBw64Ready(true);
         deliverPendingBw64Payload();
+      } else if (type === 'studymath:bw64-range-failed') {
+        if (!bw64NoRangeFallbackRef.current) {
+          bw64NoRangeFallbackRef.current = true;
+          setBw64Ready(false);
+          if (pendingBw64ImportRef.current) pendingBw64ImportRef.current.sent = false;
+          setReloadNonce((n) => n + 1);
+          setActiveIframeSrc((prev) => {
+            if (!prev || !prev.includes('/host/boxedwine64/')) return prev;
+            try {
+              const u = new URL(prev, window.location.origin);
+              u.searchParams.set('lazy', '0');
+              u.searchParams.set('wine32', '0');
+              u.searchParams.set('_r', String(Date.now()));
+              return `${u.pathname}${u.search}`;
+            } catch {
+              return prev;
+            }
+          });
+          setStatusNotice(
+            'This host proxy interrupted partial Range downloads — switched Boxedwine64 to full-download mode automatically.'
+          );
+        }
       }
     };
 
@@ -367,6 +390,7 @@ export const ExeRunnerSection: React.FC<ExeRunnerSectionProps> = ({
     }
 
     const prog = options.builtinProg || 'winefile.exe';
+    bw64NoRangeFallbackRef.current = false;
     setActiveTitle(title);
     setActiveRunner('boxedwine64');
     setBw64Ready(false);
