@@ -1073,7 +1073,7 @@ export const IsoRunnerSection: React.FC = () => {
                   <iframe
                     src={activeConsole.toolUrl}
                     title={activeConsole.name}
-                    allow="autoplay; fullscreen; gamepad"
+                    allow="autoplay; fullscreen; gamepad; cross-origin-isolated"
                     className="w-full h-full border-0 block"
                   />
                 ) : (
@@ -1116,7 +1116,7 @@ export const IsoRunnerSection: React.FC = () => {
                   ref={iframeRef}
                   src="/emu-player"
                   title={`${activeRom.title} Console Emulator`}
-                  allow="autoplay; fullscreen; gamepad"
+                  allow="autoplay; fullscreen; gamepad; cross-origin-isolated"
                   className="w-full h-full border-0 block"
                 />
               )}

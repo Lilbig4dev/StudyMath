@@ -7,6 +7,9 @@ export type GameSourceId =
   | 'playtab'
   | 'playtab-play'
   | 'playtab-ps2'
+  | 'fiveplay-gta5'
+  | 'playgta5'
+  | 'rabisco-gtavc'
   | 'boxedwine64'
   | 'doszone'
   | 'doszone-cdn'
@@ -20,6 +23,9 @@ export const ALLOWED_SOURCES: Record<GameSourceId, string> = {
   playtab: 'https://bigpicture.playtab.fun',
   'playtab-play': 'https://play.playtab.fun',
   'playtab-ps2': 'https://ps2.playtab.fun',
+  'fiveplay-gta5': 'https://v2.fiveplay.lol',
+  playgta5: 'https://playgta5.com',
+  'rabisco-gtavc': 'https://gta.rabisco.net',
   boxedwine64: 'https://andrewnakas.github.io',
   doszone: 'https://dos.zone',
   'doszone-cdn': 'https://cdn.dos.zone',
@@ -206,6 +212,15 @@ export function extractPlayTabInnerSrc(
   if (parsed.origin === 'https://bigpicture.playtab.fun') {
     return { hostUrl: `/host/playtab${parsed.pathname}${parsed.search}` };
   }
+  if (parsed.origin === 'https://v2.fiveplay.lol') {
+    return { hostUrl: `/host/fiveplay-gta5${parsed.pathname}${parsed.search}` };
+  }
+  if (parsed.origin === 'https://playgta5.com') {
+    return { hostUrl: `/host/playgta5${parsed.pathname}${parsed.search}` };
+  }
+  if (parsed.origin === 'https://gta.rabisco.net') {
+    return { hostUrl: `/host/rabisco-gtavc${parsed.pathname}${parsed.search}` };
+  }
   return { hostUrl: parsed.toString(), externalUrl: parsed.toString() };
 }
 
@@ -243,7 +258,10 @@ export function buildRuntimeShim(source: GameSourceId): string {
   const isPlayTab =
     source === 'playtab' ||
     source === 'playtab-play' ||
-    source === 'playtab-ps2';
+    source === 'playtab-ps2' ||
+    source === 'fiveplay-gta5' ||
+    source === 'playgta5' ||
+    source === 'rabisco-gtavc';
   return `<script data-studymath-shim="1">(function(){
 var P=${JSON.stringify(prefix)};
 var IS_DZ=${isDosZone ? 'true' : 'false'};
@@ -717,9 +735,12 @@ html, body { background: #07090f !important; color: #e2e8f0 !important; }
 
   // Strip ad & analytics scripts that slow loading or break offline/sandboxed frames
   out = out.replace(
-    /<script\b[^>]*\bsrc=["'][^"']*(?:googletagmanager\.com|google-analytics\.com|googlesyndication\.com|doubleclick\.net|cloudflareinsights\.com|ads\.playtab\.fun|static\.ads-twitter\.com|bmwguide\.org|abscloud\.org|afders\.org|wingsmob\.com|clickadu|popads|propellerads|ezoic|amung\.us|quantserve|scorecardresearch|outbrain|taboola|pagead|adsbygoogle|adsystem|telemetry|tracker|analytics)[^"']*["'][^>]*>\s*<\/script>/gi,
+    /<script\b[^>]*\bsrc=["'][^"']*(?:googletagmanager\.com|google-analytics\.com|googlesyndication\.com|doubleclick\.net|cloudflareinsights\.com|ads\.playtab\.fun|static\.ads-twitter\.com|bmwguide\.org|abscloud\.org|afders\.org|wingsmob\.com|quge5\.com|alwingulla\.com|monetag|clickadu|popads|propellerads|ezoic|amung\.us|quantserve|scorecardresearch|outbrain|taboola|pagead|adsbygoogle|adsystem|telemetry|tracker|analytics)[^"']*["'][^>]*>\s*<\/script>/gi,
     ''
   );
+  // Strip inline ad-loader snippets targeting alwingulla / quge5 / monetag
+  out = out.replace(/<script\b[^>]*>(?:(?!<\/script>)[\s\S])*?(?:alwingulla\.com|quge5\.com|monetag)(?:(?!<\/script>)[\s\S])*?<\/script>/gi, '');
+  out = out.replace(/<meta[^>]+name=["']monetag["'][^>]*>/gi, '');
 
   // Rewrite root-relative src/href/data-src/action/poster attributes (not //, not /host/, not /api/)
   out = out.replace(

@@ -728,7 +728,7 @@ export const ExeRunnerSection: React.FC<ExeRunnerSectionProps> = ({
                 }
               }}
               sandbox="allow-scripts allow-same-origin allow-pointer-lock allow-forms allow-downloads allow-modals"
-              allow="fullscreen; autoplay; gamepad; clipboard-read; clipboard-write; xr-spatial-tracking; microphone"
+              allow="fullscreen; autoplay; gamepad; clipboard-read; clipboard-write; xr-spatial-tracking; microphone; cross-origin-isolated"
               className="w-full h-full border-0 block bg-black"
             />
           </div>

@@ -21,6 +21,10 @@ import {
 import { attachDevscordWebSocketServer } from './src/server/devscordWsServer.ts';
 import { buildEmuPlayerHtml } from './src/server/emuPlayerHtml.ts';
 import { buildDosExePlayerHtml } from './src/server/dosExePlayerHtml.ts';
+import {
+  GAME_FRAME_ISOLATION_HEADERS,
+  getTopLevelIsolationHeaders,
+} from './src/server/isolationHeaders.ts';
 import { isAllowedVideoUrl, parseVideoLink } from './src/utils/videoLinkParser.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -264,6 +268,15 @@ function upstreamHeaders(source: GameSourceId, reqHeaders?: express.Request['hea
   } else if (source === 'playtab-ps2') {
     headers.Origin = 'https://ps2.playtab.fun';
     headers.Referer = 'https://ps2.playtab.fun/';
+  } else if (source === 'fiveplay-gta5') {
+    headers.Origin = 'https://v2.fiveplay.lol';
+    headers.Referer = 'https://v2.fiveplay.lol/';
+  } else if (source === 'playgta5') {
+    headers.Origin = 'https://playgta5.com';
+    headers.Referer = 'https://playgta5.com/';
+  } else if (source === 'rabisco-gtavc') {
+    headers.Origin = 'https://gta.rabisco.net';
+    headers.Referer = 'https://gta.rabisco.net/';
   }
   if (reqHeaders?.range && typeof reqHeaders.range === 'string') {
     headers.Range = reqHeaders.range;
@@ -299,18 +312,22 @@ async function startServer() {
   app.set('trust proxy', 1);
   app.use((req, res, next) => {
     const p = req.path || '/';
-    // Enable crossOriginIsolated across the app shell and all same-origin proxied frames
-    if (
-      p === '/' ||
-      p === '/index.html' ||
-      p.startsWith('/host/') ||
-      p === '/emu-player' ||
-      p === '/dos-exe-player' ||
-      p.startsWith('/api/thumb/')
-    ) {
-      res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
-      res.setHeader('Cross-Origin-Embedder-Policy', 'credentialless');
-      res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+    if (p.startsWith('/host/') || p === '/emu-player' || p === '/dos-exe-player') {
+      // Universal WebKit/iOS Chrome/Safari/Firefox/Chromium isolation for all game & emulator frames
+      for (const [k, v] of Object.entries(GAME_FRAME_ISOLATION_HEADERS)) {
+        res.setHeader(k, v);
+      }
+    } else if (p === '/' || p === '/index.html' || (!p.startsWith('/api/') && !path.extname(p))) {
+      // Top-level HTML uses require-corp on WebKit/iOS (including Chrome on iPhone "CriOS")
+      // so window.crossOriginIsolated & SharedArrayBuffer work on every device/browser.
+      res.vary('User-Agent');
+      const headers = getTopLevelIsolationHeaders(req.headers['user-agent']);
+      for (const [k, v] of Object.entries(headers)) {
+        res.setHeader(k, v);
+      }
+    } else {
+      // Ensure static JS/CSS/WASM/JSON/data/thumbs load cleanly under COEP: require-corp
+      res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
     }
     next();
   });
@@ -469,6 +486,21 @@ async function startServer() {
               res.redirect(302, `/host/playtab-ps2${resolved.pathname}${resolved.search}`);
               return;
             }
+            if (resolved.origin === 'https://v2.fiveplay.lol') {
+              clearTimeout(connectTimer);
+              res.redirect(302, `/host/fiveplay-gta5${resolved.pathname}${resolved.search}`);
+              return;
+            }
+            if (resolved.origin === 'https://playgta5.com') {
+              clearTimeout(connectTimer);
+              res.redirect(302, `/host/playgta5${resolved.pathname}${resolved.search}`);
+              return;
+            }
+            if (resolved.origin === 'https://gta.rabisco.net') {
+              clearTimeout(connectTimer);
+              res.redirect(302, `/host/rabisco-gtavc${resolved.pathname}${resolved.search}`);
+              return;
+            }
             if (resolved.origin === 'https://bigpicture.playtab.fun') {
               currentUrl = resolved.toString();
               continue;
@@ -583,7 +615,13 @@ async function startServer() {
           target.source === 'playtab-ps2' ||
           target.source === 'playtab-play' ||
           target.source === 'playtab' ||
+          target.source === 'fiveplay-gta5' ||
+          target.source === 'playgta5' ||
+          target.source === 'rabisco-gtavc' ||
           target.source === 'boxedwine64' ||
+          target.source === 'doszone-br' ||
+          target.source === 'doszone-cdn' ||
+          target.source === 'doszone-uploads' ||
           (target.source === 'truffled' &&
             /^\/tools\/(playjs|dolphin|axa|eden|vita3k)\//i.test(target.cleanPath)) ||
           (target.source === 'doszone' && /^\/(vcmi|vcsky)\//i.test(target.cleanPath));
@@ -596,9 +634,9 @@ async function startServer() {
         res.setHeader('Content-Type', 'text/html; charset=utf-8');
         res.setHeader('Cache-Control', 'public, max-age=300');
         if (isIsolatedWasmTool) {
-          res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
-          res.setHeader('Cross-Origin-Embedder-Policy', 'credentialless');
-          res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+          for (const [k, v] of Object.entries(GAME_FRAME_ISOLATION_HEADERS)) {
+            res.setHeader(k, v);
+          }
         }
         res.send(rewritten);
         return;
@@ -609,7 +647,13 @@ async function startServer() {
         target.source === 'playtab-ps2' ||
         target.source === 'playtab-play' ||
         target.source === 'playtab' ||
+        target.source === 'fiveplay-gta5' ||
+        target.source === 'playgta5' ||
+        target.source === 'rabisco-gtavc' ||
         target.source === 'boxedwine64' ||
+        target.source === 'doszone-br' ||
+        target.source === 'doszone-cdn' ||
+        target.source === 'doszone-uploads' ||
         (target.source === 'truffled' &&
           /^\/tools\/(playjs|dolphin|axa|eden|vita3k)\//i.test(target.cleanPath)) ||
         (target.source === 'doszone' && /^\/(vcmi|vcsky)\//i.test(target.cleanPath));
@@ -641,11 +685,12 @@ async function startServer() {
         target.source.startsWith('doszone-') ? 'public, max-age=86400' : 'public, max-age=3600'
       );
       if (isIsolatedWasmAsset || target.source === 'playtab-play') {
-        res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+        res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
       }
       if (isIsolatedWasmAsset) {
-        res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
-        res.setHeader('Cross-Origin-Embedder-Policy', 'credentialless');
+        for (const [k, v] of Object.entries(GAME_FRAME_ISOLATION_HEADERS)) {
+          res.setHeader(k, v);
+        }
       }
       const contentRange = upstream.headers.get('content-range');
       if (contentRange) res.setHeader('Content-Range', contentRange);
@@ -730,7 +775,7 @@ async function startServer() {
     if (cached) {
       res.setHeader('Content-Type', cached.contentType);
       res.setHeader('Cache-Control', 'public, max-age=86400');
-      res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+      res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
       res.send(cached.buf);
       return;
     }
@@ -762,7 +807,7 @@ async function startServer() {
       setCachedImage(cacheKey, buf, contentType);
       res.setHeader('Content-Type', contentType);
       res.setHeader('Cache-Control', 'public, max-age=86400');
-      res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+      res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
       res.send(buf);
     } catch {
       res.status(502).end();
@@ -784,7 +829,7 @@ async function startServer() {
     if (cached) {
       res.setHeader('Content-Type', cached.contentType);
       res.setHeader('Cache-Control', 'public, max-age=86400');
-      res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+      res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
       res.send(cached.buf);
       return;
     }
@@ -1014,17 +1059,18 @@ async function startServer() {
   app.get('/emu-player', (_req, res) => {
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
     res.setHeader('Cache-Control', 'no-store');
-    res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
-    res.setHeader('Cross-Origin-Embedder-Policy', 'credentialless');
+    for (const [k, v] of Object.entries(GAME_FRAME_ISOLATION_HEADERS)) {
+      res.setHeader(k, v);
+    }
     res.send(buildEmuPlayerHtml());
   });
 
   app.get('/dos-exe-player', (_req, res) => {
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
     res.setHeader('Cache-Control', 'no-store');
-    res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
-    res.setHeader('Cross-Origin-Embedder-Policy', 'credentialless');
-    res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+    for (const [k, v] of Object.entries(GAME_FRAME_ISOLATION_HEADERS)) {
+      res.setHeader(k, v);
+    }
     res.send(buildDosExePlayerHtml());
   });
 

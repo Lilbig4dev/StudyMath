@@ -102,7 +102,11 @@ describe('rewriteGameHtml', () => {
     );
     assert.deepEqual(
       extractPlayTabInnerSrc('<iframe src="https://v2.fiveplay.lol/game.html?mode=story"></iframe>'),
-      { hostUrl: 'https://v2.fiveplay.lol/game.html?mode=story', externalUrl: 'https://v2.fiveplay.lol/game.html?mode=story' }
+      { hostUrl: '/host/fiveplay-gta5/game.html?mode=story' }
+    );
+    assert.deepEqual(
+      extractPlayTabInnerSrc('<iframe src="https://example.org/game.html"></iframe>'),
+      { hostUrl: 'https://example.org/game.html', externalUrl: 'https://example.org/game.html' }
     );
 
     const ptHtml = rewriteGameHtml(
@@ -175,5 +179,26 @@ describe('rewriteGameHtml', () => {
     assert.ok(out.includes('wine64-launcher.js'));
     assert.ok(out.includes('data-studymath-bw64="1"'));
     assert.ok(!out.includes('removeAds'));
+  });
+
+  it('unwraps GTA V, GTA Online, and GTA Vice City hosts same-origin and strips Monetag/alwingulla/quge5 ads', () => {
+    assert.equal(
+      extractPlayTabInnerSrc(`<iframe src="https://v2.fiveplay.lol/game.html?mode=story"></iframe>`)?.hostUrl,
+      '/host/fiveplay-gta5/game.html?mode=story'
+    );
+    assert.equal(
+      extractPlayTabInnerSrc(`<iframe src="https://playgta5.com/?mp=1&amp;server=3"></iframe>`)?.hostUrl,
+      '/host/playgta5/?mp=1&server=3'
+    );
+    assert.equal(
+      extractPlayTabInnerSrc(`<iframe src="https://gta.rabisco.net/"></iframe>`)?.hostUrl,
+      '/host/rabisco-gtavc/'
+    );
+    const gtaHtml = `<!doctype html><html><head><meta name="monetag" content="abc"><script src="https://quge5.com/88/tag.min.js"></script><script>window.x="https://alwingulla.com/tag.min.js";</script><script src="/launch_url.js"></script></head><body><canvas id="canvas"></canvas></body></html>`;
+    const rewritten = rewriteGameHtml(gtaHtml, 'fiveplay-gta5');
+    assert.ok(!rewritten.includes('monetag'));
+    assert.ok(!rewritten.includes('quge5.com'));
+    assert.ok(!rewritten.includes('alwingulla.com'));
+    assert.ok(rewritten.includes('/host/fiveplay-gta5/launch_url.js'));
   });
 });
