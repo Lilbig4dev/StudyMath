@@ -107,4 +107,50 @@ describe('universalControls', () => {
     assert.ok(sixAxisPad.lookDx > 0);
     assert.ok(sixAxisPad.lookDy < 0);
   });
+
+  it('enforces strict DOOM/universal strafe isolation, horizontalTurnOnly, lmb-ctrl fire, and binary trigger release', () => {
+    const emptyButtons = () => Array.from({ length: 16 }, () => ({ pressed: false, value: 0 }));
+
+    // Left stick in 'strafe' mode sends W+ArrowUp / A+Comma / D+Period and NEVER ArrowLeft/ArrowRight
+    const strafeLeftForward = mapGamepadStateToActions(
+      { id: 'Xbox', connected: true, axes: [-0.9, -0.85, 0, 0], buttons: emptyButtons() },
+      { moveScheme: 'strafe', horizontalTurnOnly: true }
+    );
+    const leftCodes = new Set(strafeLeftForward.heldKeys.map((k) => k.code));
+    assert.ok(leftCodes.has('KeyW'));
+    assert.ok(leftCodes.has('ArrowUp'));
+    assert.ok(leftCodes.has('KeyA'));
+    assert.ok(leftCodes.has('Comma'));
+    assert.ok(!leftCodes.has('ArrowLeft'));
+    assert.ok(!leftCodes.has('ArrowRight'));
+    assert.equal(strafeLeftForward.lookDx, 0);
+    assert.equal(strafeLeftForward.lookDy, 0);
+
+    // Right stick with horizontalTurnOnly: true strictly turns horizontally (lookDy === 0, zero movement keys)
+    const turnOnly = mapGamepadStateToActions(
+      { id: 'Xbox', connected: true, axes: [0, 0, 0.8, -0.95], buttons: emptyButtons() },
+      { moveScheme: 'strafe', horizontalTurnOnly: true }
+    );
+    assert.equal(turnOnly.heldKeys.length, 0);
+    assert.ok(turnOnly.lookDx > 0);
+    assert.equal(turnOnly.lookDy, 0);
+
+    // Binary controller trigger (pressed=true, value=0) fires cleanly and mirrors ControlLeft in lmb-ctrl mode
+    const fireBtns = emptyButtons();
+    fireBtns[7] = { pressed: true, value: 0 };
+    const firing = mapGamepadStateToActions(
+      { id: 'Generic Pad', connected: true, axes: [0, 0, 0, 0], buttons: fireBtns },
+      { fireMode: 'lmb-ctrl' }
+    );
+    assert.deepEqual(firing.mouseButtons, [0]);
+    assert.ok(firing.heldKeys.some((k) => k.code === 'ControlLeft'));
+
+    // Releasing the trigger clears both mouse button 0 and ControlLeft immediately
+    const released = mapGamepadStateToActions(
+      { id: 'Generic Pad', connected: true, axes: [0, 0, 0, 0], buttons: emptyButtons() },
+      { fireMode: 'lmb-ctrl', prevHeldMouse: new Set([0]) }
+    );
+    assert.deepEqual(released.mouseButtons, []);
+    assert.ok(!released.heldKeys.some((k) => k.code === 'ControlLeft'));
+  });
 });

@@ -29,8 +29,8 @@ import {
 const ARCH_LOGO_PATH = '/assets/aistudio/IMG_1299_32f6bc48.png';
 const BOOKMARKS_STORAGE_KEY = 'lilbig4devs_browser_bookmarks_v2';
 const ENGINE_STORAGE_KEY = 'lilbig4devs_browser_search_v2';
-const MODE_STORAGE_KEY = 'lilbig4devs_browser_mode_v2';
-const NODE_STORAGE_KEY = 'lilbig4devs_browser_node_v2';
+const MODE_STORAGE_KEY = 'lilbig4devs_browser_mode_v3';
+const NODE_STORAGE_KEY = 'lilbig4devs_browser_node_v3';
 
 interface BrowserBookmark {
   name: string;
@@ -70,9 +70,10 @@ export const BrowserSection: React.FC = () => {
   const [defaultEngine, setDefaultEngine] = useState<FrameEngineId>(() => {
     try {
       const saved = localStorage.getItem(MODE_STORAGE_KEY);
-      return saved === 'backup' ? 'backup' : 'primary';
+      if (saved === 'primary' || saved === 'backup' || saved === 'edu') return saved;
+      return 'backup';
     } catch {
-      return 'primary';
+      return 'backup';
     }
   });
 
@@ -618,11 +619,14 @@ export const BrowserSection: React.FC = () => {
                   onChange={(e) => handleChangeEngineMode(e.target.value as FrameEngineId)}
                   className="h-9 px-2.5 rounded-lg bg-[#0a1220] border border-[#1793d1]/25 text-xs font-semibold text-sky-100 focus:outline-none focus:border-[#1793d1] cursor-pointer"
                 >
-                  <option value="primary" className="bg-[#060b14]">
-                    Mode 1
-                  </option>
                   <option value="backup" className="bg-[#060b14]">
-                    Mode 2
+                    Educationals Wisp
+                  </option>
+                  <option value="edu" className="bg-[#060b14]">
+                    Educationals Direct
+                  </option>
+                  <option value="primary" className="bg-[#060b14]">
+                    Legacy Scramjet
                   </option>
                 </select>
 
@@ -823,6 +827,8 @@ export const BrowserSection: React.FC = () => {
             if (!tab.url) return null;
             const isVisible = tab.id === activeTab?.id;
             const src = buildViewerFrameSrc(tab.url, tab.engine, nodeUrl);
+            const iframeExtraProps =
+              tab.engine === 'edu' ? ({ credentialless: '' } as Record<string, string>) : {};
             return (
               <iframe
                 key={`${tab.id}-${tab.engine}-${nodeUrl}-${tab.reloadKey}`}
@@ -839,7 +845,7 @@ export const BrowserSection: React.FC = () => {
                 }}
                 allow="fullscreen *; autoplay *; gamepad *; pointer-lock *; clipboard-read *; clipboard-write *; accelerometer *; gyroscope *; magnetometer *; camera *; microphone *; payment *; midi *; encrypted-media *; picture-in-picture *; display-capture *"
                 referrerPolicy="no-referrer"
-                {...({ credentialless: '' } as Record<string, string>)}
+                {...iframeExtraProps}
                 className={`w-full h-full border-0 bg-black ${isVisible ? 'block' : 'hidden'}`}
               />
             );

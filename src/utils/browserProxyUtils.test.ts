@@ -6,6 +6,8 @@ import {
   buildBackupBridgeUrl,
   buildViewerFrameSrc,
   extractDomainLabel,
+  EDUCATIONALS_BACKEND_URL,
+  EDUCATIONALS_WISP_URL,
   FRAME_NODES,
 } from './browserProxyUtils.ts';
 
@@ -26,7 +28,9 @@ test('normalizeBrowserInput converts search queries and bare domains cleanly', (
   assert.equal(normalizeBrowserInput('   '), '');
 });
 
-test('buildViewerFrameSrc builds Axiom primary and backup bridge URLs cleanly', () => {
+test('buildViewerFrameSrc builds Educationals CDN Wisp, primary, backup, and direct URLs cleanly', () => {
+  assert.equal(FRAME_NODES[0].url, EDUCATIONALS_WISP_URL);
+
   const primary = buildPrimaryBridgeUrl('https://www.google.com/');
   assert.match(
     primary,
@@ -44,6 +48,7 @@ test('buildViewerFrameSrc builds Axiom primary and backup bridge URLs cleanly', 
     buildViewerFrameSrc('https://example.com', 'backup', FRAME_NODES[0].url),
     buildBackupBridgeUrl('https://example.com', FRAME_NODES[0].url)
   );
+  assert.equal(buildViewerFrameSrc('https://example.com', 'edu'), EDUCATIONALS_BACKEND_URL);
 });
 
 test('extractDomainLabel returns host or New Tab cleanly', () => {

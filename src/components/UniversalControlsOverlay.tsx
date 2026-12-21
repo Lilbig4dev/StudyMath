@@ -18,6 +18,7 @@ import {
   sendPerfModeToIframe,
   sendResumeAudioToIframe,
   type ControlPresetId,
+  type FireKeyMode,
   type GamepadBridgeMode,
   type KeyBinding,
   type MoveKeyScheme,
@@ -29,6 +30,8 @@ interface UniversalControlsOverlayProps {
   isFullscreen: boolean;
   defaultPreset?: ControlPresetId;
   defaultMoveScheme?: MoveKeyScheme;
+  defaultTurnMode?: 'yaw-only' | 'pitch-yaw';
+  defaultFireMode?: FireKeyMode;
   showPanel: boolean;
   onTogglePanel: () => void;
   /** Render the sleek fullscreen floating toggle button beside the top-right X button */
@@ -40,17 +43,40 @@ export const UniversalControlsOverlay: React.FC<UniversalControlsOverlayProps> =
   isFullscreen,
   defaultPreset = 'dpad',
   defaultMoveScheme = 'wasd',
+  defaultTurnMode = 'yaw-only',
+  defaultFireMode = 'lmb',
   showPanel,
   onTogglePanel,
   showFullscreenTrigger = true,
 }) => {
   const [preset, setPreset] = useState<ControlPresetId>(defaultPreset);
   const [moveScheme, setMoveScheme] = useState<MoveKeyScheme>(defaultMoveScheme);
+  const [turnMode, setTurnMode] = useState<'yaw-only' | 'pitch-yaw'>(defaultTurnMode);
+  const [fireMode, setFireMode] = useState<FireKeyMode>(defaultFireMode);
   const [gamepadMode, setGamepadMode] = useState<GamepadBridgeMode>('hybrid');
   const [lookSpeed, setLookSpeed] = useState<number>(1.2);
+  const [isTouchEnv] = useState<boolean>(() => detectTouchDevice());
+  const [touchLookEnabled, setTouchLookEnabled] = useState<boolean>(() => detectTouchDevice());
   const [turboMode, setTurboMode] = useState<boolean>(() => detectTouchDevice());
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [connectedPadName, setConnectedPadName] = useState<string | null>(null);
+
+  // Sync defaults when launching a different game/runner type
+  useEffect(() => {
+    setPreset(defaultPreset);
+  }, [defaultPreset]);
+
+  useEffect(() => {
+    setMoveScheme(defaultMoveScheme);
+  }, [defaultMoveScheme]);
+
+  useEffect(() => {
+    setTurnMode(defaultTurnMode);
+  }, [defaultTurnMode]);
+
+  useEffect(() => {
+    setFireMode(defaultFireMode);
+  }, [defaultFireMode]);
 
   // Visual knob offset for smooth 60/120fps touch joysticks
   const [stickOffset, setStickOffset] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
@@ -82,6 +108,8 @@ export const UniversalControlsOverlay: React.FC<UniversalControlsOverlayProps> =
 
   const presetRef = useRef(preset);
   const moveSchemeRef = useRef(moveScheme);
+  const turnModeRef = useRef(turnMode);
+  const fireModeRef = useRef(fireMode);
   const gamepadModeRef = useRef(gamepadMode);
   const lookSpeedRef = useRef(lookSpeed);
   const turboModeRef = useRef(turboMode);
@@ -93,6 +121,14 @@ export const UniversalControlsOverlay: React.FC<UniversalControlsOverlayProps> =
   useEffect(() => {
     moveSchemeRef.current = moveScheme;
   }, [moveScheme]);
+
+  useEffect(() => {
+    turnModeRef.current = turnMode;
+  }, [turnMode]);
+
+  useEffect(() => {
+    fireModeRef.current = fireMode;
+  }, [fireMode]);
 
   useEffect(() => {
     gamepadModeRef.current = gamepadMode;
@@ -166,13 +202,12 @@ export const UniversalControlsOverlay: React.FC<UniversalControlsOverlayProps> =
   // Safety cleanup on window blur / visibility change / unmount so mouse/fire never gets stuck
   useEffect(() => {
     const onGlobalRelease = () => {
-      if (touchHeldMouseRef.current.size > 0) {
-        touchHeldMouseRef.current.forEach((btn) => {
-          dispatchIframeMouseButton(iframeRef.current, btn, false, virtualCursorRef.current, {
-            emitClick: false,
-          });
+      releaseAllTouchInputs();
+      if (padHeldKeysRef.current.size > 0) {
+        padHeldKeysRef.current.forEach((binding) => {
+          dispatchIframeKey(iframeRef.current, binding, false);
         });
-        touchHeldMouseRef.current.clear();
+        padHeldKeysRef.current.clear();
       }
       if (padHeldMouseRef.current.size > 0) {
         padHeldMouseRef.current.forEach((btn) => {
@@ -184,20 +219,17 @@ export const UniversalControlsOverlay: React.FC<UniversalControlsOverlayProps> =
       }
       virtualCursorRef.current.buttonsMask = 0;
     };
+    const onVisibility = () => {
+      if (document.hidden) onGlobalRelease();
+    };
     window.addEventListener('blur', onGlobalRelease);
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('gamepaddisconnected', onGlobalRelease);
     return () => {
       window.removeEventListener('blur', onGlobalRelease);
-      releaseAllTouchInputs();
-      padHeldKeysRef.current.forEach((binding) => {
-        dispatchIframeKey(iframeRef.current, binding, false);
-      });
-      padHeldKeysRef.current.clear();
-      padHeldMouseRef.current.forEach((btn) => {
-        dispatchIframeMouseButton(iframeRef.current, btn, false, virtualCursorRef.current, {
-          emitClick: false,
-        });
-      });
-      padHeldMouseRef.current.clear();
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('gamepaddisconnected', onGlobalRelease);
+      onGlobalRelease();
     };
   }, []);
 
@@ -269,10 +301,14 @@ export const UniversalControlsOverlay: React.FC<UniversalControlsOverlayProps> =
     const poll = () => {
       // 1. Process continuous camera rotation from Touch Right Joystick (if active)
       if (rightStickPointerIdRef.current !== null) {
+        const isYawOnly = presetRef.current !== 'mouse' && turnModeRef.current === 'yaw-only';
         const rdx = rightStickDeltaRef.current.dx;
-        const rdy = rightStickDeltaRef.current.dy;
+        const rdy = isYawOnly ? 0 : rightStickDeltaRef.current.dy;
         if (rdx !== 0 || rdy !== 0) {
-          dispatchIframeMouseMove(iframeRef.current, rdx, rdy, virtualCursorRef.current);
+          dispatchIframeMouseMove(iframeRef.current, rdx, rdy, virtualCursorRef.current, {
+            horizontalTurnOnly: isYawOnly,
+            wrapCursor: presetRef.current !== 'mouse',
+          });
         }
       }
 
@@ -315,10 +351,13 @@ export const UniversalControlsOverlay: React.FC<UniversalControlsOverlayProps> =
         }
 
         if (activePad && gamepadModeRef.current === 'hybrid') {
+          const isYawOnly = turnModeRef.current === 'yaw-only';
           const snap = mapGamepadStateToActions(activePad, {
             moveScheme: moveSchemeRef.current,
             lookSensitivity: Math.round(14 * lookSpeedRef.current),
             prevHeldMouse: padHeldMouseRef.current,
+            horizontalTurnOnly: isYawOnly,
+            fireMode: fireModeRef.current,
           });
           const nextKeys = new Map<string, KeyBinding>();
           for (const k of snap.heldKeys) nextKeys.set(k.code, k);
@@ -328,8 +367,8 @@ export const UniversalControlsOverlay: React.FC<UniversalControlsOverlayProps> =
           // Diff movement & action key releases (Left Stick / Face Buttons)
           padHeldKeysRef.current.forEach((binding, code) => {
             if (!nextKeys.has(code)) {
-              dispatchIframeKey(iframeRef.current, binding, false);
               padHeldKeysRef.current.delete(code);
+              dispatchIframeKey(iframeRef.current, binding, false);
             }
           });
           // Diff movement & action key presses (Left Stick ONLY moves, never turns)
@@ -347,10 +386,10 @@ export const UniversalControlsOverlay: React.FC<UniversalControlsOverlayProps> =
           const nextMouse = new Set<number>(snap.mouseButtons);
           padHeldMouseRef.current.forEach((btn) => {
             if (!nextMouse.has(btn)) {
+              padHeldMouseRef.current.delete(btn);
               dispatchIframeMouseButton(iframeRef.current, btn, false, virtualCursorRef.current, {
                 emitClick: false,
               });
-              padHeldMouseRef.current.delete(btn);
             }
           });
           nextMouse.forEach((btn) => {
@@ -366,9 +405,12 @@ export const UniversalControlsOverlay: React.FC<UniversalControlsOverlayProps> =
             }
           });
 
-          // Right Stick: Camera Turn / Look ONLY (never sends movement keys)
+          // Right Stick: Camera Turn / Look ONLY (never sends movement keys, clamps dy=0 in yaw-only mode)
           if (snap.lookDx !== 0 || snap.lookDy !== 0) {
-            dispatchIframeMouseMove(iframeRef.current, snap.lookDx, snap.lookDy, virtualCursorRef.current);
+            dispatchIframeMouseMove(iframeRef.current, snap.lookDx, snap.lookDy, virtualCursorRef.current, {
+              horizontalTurnOnly: isYawOnly,
+              wrapCursor: true,
+            });
           }
 
           if (hadNewInput && audioWakeTick++ % 8 === 0) {
@@ -419,12 +461,48 @@ export const UniversalControlsOverlay: React.FC<UniversalControlsOverlayProps> =
     const normX = dx / maxRadius;
     const normY = dy / maxRadius;
     const thresh = 0.22;
-    const useWasd = moveScheme === 'wasd';
+    const scheme = moveSchemeRef.current;
+    const up = normY < -thresh;
+    const down = normY > thresh;
+    const left = normX < -thresh;
+    const right = normX > thresh;
 
-    setTouchKey(useWasd ? KEY_DEFS.KeyW : KEY_DEFS.ArrowUp, normY < -thresh);
-    setTouchKey(useWasd ? KEY_DEFS.KeyS : KEY_DEFS.ArrowDown, normY > thresh);
-    setTouchKey(useWasd ? KEY_DEFS.KeyA : KEY_DEFS.ArrowLeft, normX < -thresh);
-    setTouchKey(useWasd ? KEY_DEFS.KeyD : KEY_DEFS.ArrowRight, normX > thresh);
+    if (scheme === 'strafe') {
+      // Universal Move-Only (modern WASD + classic DOOM/DOS strafe):
+      // NEVER sends ArrowLeft / ArrowRight so Left Joystick strictly moves and NEVER turns!
+      setTouchKey(KEY_DEFS.KeyW, up);
+      setTouchKey(KEY_DEFS.ArrowUp, up);
+      setTouchKey(KEY_DEFS.KeyS, down);
+      setTouchKey(KEY_DEFS.ArrowDown, down);
+      setTouchKey(KEY_DEFS.KeyA, left);
+      setTouchKey(KEY_DEFS.Comma, left);
+      setTouchKey(KEY_DEFS.KeyD, right);
+      setTouchKey(KEY_DEFS.Period, right);
+      setTouchKey(KEY_DEFS.ArrowLeft, false);
+      setTouchKey(KEY_DEFS.ArrowRight, false);
+    } else if (scheme === 'arrows') {
+      setTouchKey(KEY_DEFS.ArrowUp, up);
+      setTouchKey(KEY_DEFS.ArrowDown, down);
+      setTouchKey(KEY_DEFS.ArrowLeft, left);
+      setTouchKey(KEY_DEFS.ArrowRight, right);
+      setTouchKey(KEY_DEFS.KeyW, false);
+      setTouchKey(KEY_DEFS.KeyS, false);
+      setTouchKey(KEY_DEFS.KeyA, false);
+      setTouchKey(KEY_DEFS.KeyD, false);
+      setTouchKey(KEY_DEFS.Comma, false);
+      setTouchKey(KEY_DEFS.Period, false);
+    } else {
+      setTouchKey(KEY_DEFS.KeyW, up);
+      setTouchKey(KEY_DEFS.KeyS, down);
+      setTouchKey(KEY_DEFS.KeyA, left);
+      setTouchKey(KEY_DEFS.KeyD, right);
+      setTouchKey(KEY_DEFS.ArrowUp, false);
+      setTouchKey(KEY_DEFS.ArrowDown, false);
+      setTouchKey(KEY_DEFS.ArrowLeft, false);
+      setTouchKey(KEY_DEFS.ArrowRight, false);
+      setTouchKey(KEY_DEFS.Comma, false);
+      setTouchKey(KEY_DEFS.Period, false);
+    }
   };
 
   const releaseStick = () => {
@@ -438,6 +516,8 @@ export const UniversalControlsOverlay: React.FC<UniversalControlsOverlayProps> =
     setTouchKey(KEY_DEFS.ArrowDown, false);
     setTouchKey(KEY_DEFS.ArrowLeft, false);
     setTouchKey(KEY_DEFS.ArrowRight, false);
+    setTouchKey(KEY_DEFS.Comma, false);
+    setTouchKey(KEY_DEFS.Period, false);
   };
 
   // Smooth Right-Thumb Analog Turn / Look Joystick (STRICTLY TURNS, NEVER MOVES)
@@ -462,13 +542,14 @@ export const UniversalControlsOverlay: React.FC<UniversalControlsOverlayProps> =
     const normY = dy / maxRadius;
     const deadzone = 0.15;
     const mag = Math.hypot(normX, normY);
+    const isYawOnly = presetRef.current !== 'mouse' && turnModeRef.current === 'yaw-only';
 
     if (mag > deadzone) {
       const scale = ((mag - deadzone) / (1 - deadzone)) / mag;
       const speed = 12 * lookSpeedRef.current;
       rightStickDeltaRef.current = {
         dx: Math.round(normX * scale * speed),
-        dy: Math.round(normY * scale * speed),
+        dy: isYawOnly ? 0 : Math.round(normY * scale * speed),
       };
     } else {
       rightStickDeltaRef.current = { dx: 0, dy: 0 };
@@ -527,13 +608,17 @@ export const UniversalControlsOverlay: React.FC<UniversalControlsOverlayProps> =
     label: string;
     button: number;
     emitClickOnTap?: boolean;
+    mirrorCtrlForDoom?: boolean;
     className?: string;
-  }> = ({ label, button, emitClickOnTap = false, className = '' }) => {
+  }> = ({ label, button, emitClickOnTap = false, mirrorCtrlForDoom = false, className = '' }) => {
     const activePointerRef = useRef<number | null>(null);
     const release = () => {
       if (activePointerRef.current !== null) {
         activePointerRef.current = null;
         setTouchMouse(button, false, emitClickOnTap);
+        if (mirrorCtrlForDoom && fireModeRef.current === 'lmb-ctrl') {
+          setTouchKey(KEY_DEFS.ControlLeft, false);
+        }
       }
     };
     return (
@@ -551,6 +636,9 @@ export const UniversalControlsOverlay: React.FC<UniversalControlsOverlayProps> =
             // ignore
           }
           setTouchMouse(button, true, false);
+          if (mirrorCtrlForDoom && fireModeRef.current === 'lmb-ctrl') {
+            setTouchKey(KEY_DEFS.ControlLeft, true);
+          }
         }}
         onPointerUp={(e) => {
           e.preventDefault();
@@ -568,7 +656,8 @@ export const UniversalControlsOverlay: React.FC<UniversalControlsOverlayProps> =
   };
 
   const handleScreenLookDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    // Only capture swipes on the upper/right half of the screen outside controls
+    // Never hijack real desktop mouse clicks — let them reach the game canvas natively
+    if (e.pointerType === 'mouse' && !isTouchEnv) return;
     e.preventDefault();
     if (lookPointerRef.current) return;
     lookPointerRef.current = {
@@ -595,13 +684,17 @@ export const UniversalControlsOverlay: React.FC<UniversalControlsOverlayProps> =
     if (!ptr.moved && Math.hypot(e.clientX - ptr.startX, e.clientY - ptr.startY) > 6) {
       ptr.moved = true;
     }
+    const isYawOnly = presetRef.current !== 'mouse' && turnModeRef.current === 'yaw-only';
     const mult = 1.35 * lookSpeedRef.current;
     const dx = Math.round((e.clientX - ptr.lastX) * mult);
-    const dy = Math.round((e.clientY - ptr.lastY) * mult);
+    const dy = isYawOnly ? 0 : Math.round((e.clientY - ptr.lastY) * mult);
     ptr.lastX = e.clientX;
     ptr.lastY = e.clientY;
     if (dx !== 0 || dy !== 0) {
-      dispatchIframeMouseMove(iframeRef.current, dx, dy, virtualCursorRef.current);
+      dispatchIframeMouseMove(iframeRef.current, dx, dy, virtualCursorRef.current, {
+        horizontalTurnOnly: isYawOnly,
+        wrapCursor: presetRef.current !== 'mouse',
+      });
     }
   };
 
@@ -609,16 +702,16 @@ export const UniversalControlsOverlay: React.FC<UniversalControlsOverlayProps> =
     const ptr = lookPointerRef.current;
     if (!ptr || ptr.id !== e.pointerId) return;
     lookPointerRef.current = null;
-    // Quick clean tap (without drag) on Mouse/EXE screen performs a single left click
+    // Quick clean tap (without drag) on Mouse/EXE screen performs a single clean left click
     if (preset === 'mouse' && !ptr.moved && Date.now() - ptr.downAt < 240) {
       dispatchIframeMouseButton(iframeRef.current, 0, true, virtualCursorRef.current, {
         emitClick: false,
       });
       window.setTimeout(() => {
         dispatchIframeMouseButton(iframeRef.current, 0, false, virtualCursorRef.current, {
-          emitClick: true,
+          emitClick: false,
         });
-      }, 24);
+      }, 28);
     }
   };
 
@@ -652,8 +745,8 @@ export const UniversalControlsOverlay: React.FC<UniversalControlsOverlayProps> =
           className="absolute inset-0 z-20 pointer-events-none select-none flex flex-col justify-between p-3 sm:p-4"
           style={{ touchAction: 'none' }}
         >
-          {/* Full-screen Swipe-to-Turn / Mouse Trackpad background layer (Dual-Stick & Mouse/EXE) */}
-          {(preset === 'dual-stick' || preset === 'mouse') && (
+          {/* Full-screen Swipe-to-Turn / Mouse Trackpad background layer (touch-only by default so desktop clicks hit the game cleanly) */}
+          {touchLookEnabled && (preset === 'dual-stick' || preset === 'mouse') && (
             <div
               data-testid="screen-look-surface"
               onPointerDown={handleScreenLookDown}
@@ -680,6 +773,23 @@ export const UniversalControlsOverlay: React.FC<UniversalControlsOverlayProps> =
                 {preset === 'dpad' ? 'Arcade' : preset === 'dual-stick' ? 'Dual-Stick' : 'Mouse/EXE'}
               </span>
               {settingsOpen ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setTurnMode((m) => (m === 'yaw-only' ? 'pitch-yaw' : 'yaw-only'))}
+              title={
+                turnMode === 'yaw-only'
+                  ? 'Right Stick: Turn Only (horizontal yaw — stops DOOM/DOS from walking forward/back when turning)'
+                  : 'Right Stick: Full 3D Look (yaw + pitch)'
+              }
+              className={`h-8 px-2.5 rounded-full border text-[11px] font-bold backdrop-blur-md transition-colors ${
+                turnMode === 'yaw-only'
+                  ? 'bg-indigo-600/85 border-indigo-400/55 text-white'
+                  : 'bg-black/75 border-white/20 text-slate-300'
+              }`}
+            >
+              {turnMode === 'yaw-only' ? 'Turn: Only' : 'Turn: 3D'}
             </button>
 
             <button
@@ -727,19 +837,63 @@ export const UniversalControlsOverlay: React.FC<UniversalControlsOverlayProps> =
                   </button>
                 ))}
 
-                <span className="text-slate-400 font-semibold px-1 ml-1">Move:</span>
-                {(['wasd', 'arrows'] as MoveKeyScheme[]).map((scheme) => (
+                <span className="text-slate-400 font-semibold px-1 ml-1">L-Stick:</span>
+                {([
+                  { id: 'strafe', label: 'Move/Strafe (DOOM+WASD)' },
+                  { id: 'wasd', label: 'WASD' },
+                  { id: 'arrows', label: 'Arrows' },
+                ] as { id: MoveKeyScheme; label: string }[]).map((opt) => (
                   <button
-                    key={scheme}
+                    key={opt.id}
                     type="button"
-                    onClick={() => setMoveScheme(scheme)}
-                    className={`h-7 px-2.5 rounded-lg font-bold uppercase ${
-                      moveScheme === scheme ? 'bg-indigo-600 text-white' : 'bg-white/10 text-slate-300'
+                    onClick={() => setMoveScheme(opt.id)}
+                    className={`h-7 px-2.5 rounded-lg font-bold ${
+                      moveScheme === opt.id ? 'bg-indigo-600 text-white' : 'bg-white/10 text-slate-300'
                     }`}
                   >
-                    {scheme}
+                    {opt.label}
                   </button>
                 ))}
+
+                <span className="text-slate-400 font-semibold px-1 ml-1">R-Stick:</span>
+                <button
+                  type="button"
+                  onClick={() => setTurnMode('yaw-only')}
+                  className={`h-7 px-2.5 rounded-lg font-bold ${
+                    turnMode === 'yaw-only' ? 'bg-indigo-600 text-white' : 'bg-white/10 text-slate-300'
+                  }`}
+                >
+                  Turn Only (No Move)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTurnMode('pitch-yaw')}
+                  className={`h-7 px-2.5 rounded-lg font-bold ${
+                    turnMode === 'pitch-yaw' ? 'bg-indigo-600 text-white' : 'bg-white/10 text-slate-300'
+                  }`}
+                >
+                  Full 3D Look
+                </button>
+
+                <span className="text-slate-400 font-semibold px-1 ml-1">Fire:</span>
+                <button
+                  type="button"
+                  onClick={() => setFireMode('lmb')}
+                  className={`h-7 px-2.5 rounded-lg font-bold ${
+                    fireMode === 'lmb' ? 'bg-rose-600 text-white' : 'bg-white/10 text-slate-300'
+                  }`}
+                >
+                  LMB
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setFireMode('lmb-ctrl')}
+                  className={`h-7 px-2.5 rounded-lg font-bold ${
+                    fireMode === 'lmb-ctrl' ? 'bg-rose-600 text-white' : 'bg-white/10 text-slate-300'
+                  }`}
+                >
+                  LMB + Ctrl (DOOM)
+                </button>
 
                 <span className="text-slate-400 font-semibold px-1 ml-1">Turn Speed:</span>
                 {[
@@ -758,6 +912,16 @@ export const UniversalControlsOverlay: React.FC<UniversalControlsOverlayProps> =
                     {opt.label}
                   </button>
                 ))}
+
+                <button
+                  type="button"
+                  onClick={() => setTouchLookEnabled((v) => !v)}
+                  className={`h-7 px-2.5 rounded-lg font-bold ${
+                    touchLookEnabled ? 'bg-emerald-600 text-white' : 'bg-white/10 text-slate-300'
+                  }`}
+                >
+                  Touch Drag: {touchLookEnabled ? 'On' : 'Off'}
+                </button>
 
                 <span className="text-slate-400 font-semibold px-1 ml-1">Bluetooth:</span>
                 <button
@@ -937,6 +1101,7 @@ export const UniversalControlsOverlay: React.FC<UniversalControlsOverlayProps> =
                       label="FIRE"
                       button={0}
                       emitClickOnTap={false}
+                      mirrorCtrlForDoom
                       className="h-12 px-4 rounded-2xl bg-rose-600/85 border-2 border-rose-300/85 text-xs font-extrabold text-white backdrop-blur-sm shadow-lg"
                     />
                   </div>

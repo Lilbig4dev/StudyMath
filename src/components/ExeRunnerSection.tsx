@@ -824,8 +824,10 @@ export const ExeRunnerSection: React.FC<ExeRunnerSectionProps> = ({
             <UniversalControlsOverlay
               iframeRef={iframeRef}
               isFullscreen={isFullscreen}
-              defaultPreset={activeRunner === 'boxedwine64' ? 'mouse' : 'dual-stick'}
-              defaultMoveScheme="wasd"
+              defaultPreset={activeRunner === 'boxedwine64' && !/doom/i.test(activeTitle) ? 'mouse' : 'dual-stick'}
+              defaultMoveScheme={activeRunner === 'dosbox' || activeRunner === 'dosbox-x' || /doom/i.test(activeTitle) ? 'strafe' : 'wasd'}
+              defaultTurnMode="yaw-only"
+              defaultFireMode={activeRunner === 'dosbox' || activeRunner === 'dosbox-x' || /doom/i.test(activeTitle) ? 'lmb-ctrl' : 'lmb'}
               showPanel={showControls}
               onTogglePanel={() => setShowControls((v) => !v)}
             />

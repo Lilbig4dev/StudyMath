@@ -1,5 +1,5 @@
 export type SearchEngineId = 'google' | 'duckduckgo' | 'bing' | 'wikipedia';
-export type FrameEngineId = 'primary' | 'backup';
+export type FrameEngineId = 'primary' | 'backup' | 'edu';
 
 export interface SearchEngineOption {
   id: SearchEngineId;
@@ -20,12 +20,16 @@ export const SEARCH_ENGINES: SearchEngineOption[] = [
   { id: 'wikipedia', label: 'Wikipedia', template: 'https://en.wikipedia.org/w/index.php?search=%s' },
 ];
 
+export const EDUCATIONALS_BACKEND_URL = 'https://educationals.b-cdn.net/';
+export const EDUCATIONALS_WISP_URL = 'wss://educationals.b-cdn.net/cqkz7qy/';
+
 export const FRAME_NODES: NodeServerOption[] = [
-  { id: 'node1', label: 'Node 1', url: 'wss://bestspark.org/wisp/' },
-  { id: 'node2', label: 'Node 2', url: 'wss://d1vajlb5xnngpm.cloudfront.net/api/' },
-  { id: 'node3', label: 'Node 3', url: 'wss://wisp.mercurywork.shop/' },
-  { id: 'node4', label: 'Node 4', url: 'wss://gointospace.app/wisp/' },
-  { id: 'node5', label: 'Node 5', url: 'wss://anura.pro/' },
+  { id: 'edu-cdn', label: 'Educationals CDN (Fast)', url: EDUCATIONALS_WISP_URL },
+  { id: 'node1', label: 'BestSpark Wisp', url: 'wss://bestspark.org/wisp/' },
+  { id: 'node2', label: 'CloudFront Edge', url: 'wss://d2n3o64l7h4i5a.cloudfront.net/wisp/' },
+  { id: 'node3', label: 'MercuryWork Wisp', url: 'wss://wisp.mercurywork.shop/' },
+  { id: 'node4', label: 'GoIntoSpace Wisp', url: 'wss://gointospace.app/wisp/' },
+  { id: 'node5', label: 'Anura Wisp', url: 'wss://anura.pro/' },
 ];
 
 export const DEFAULT_BROWSER_BOOKMARKS: Array<{ name: string; url: string }> = [
@@ -37,7 +41,7 @@ export const DEFAULT_BROWSER_BOOKMARKS: Array<{ name: string; url: string }> = [
   { name: 'GitHub', url: 'https://github.com/explore' },
 ];
 
-// Exact Axiom bridge endpoints
+// Axiom bridge endpoints
 const PRIMARY_BRIDGE_URL =
   'https://cdn.jsdelivr.net/gh/Onex558/Sx-entertainment-proxy-@main/classGoogle.svg';
 const BACKUP_BRIDGE_URL =
@@ -89,6 +93,9 @@ export function buildViewerFrameSrc(
   engine: FrameEngineId,
   nodeUrl: string = FRAME_NODES[0].url
 ): string {
+  if (engine === 'edu') {
+    return EDUCATIONALS_BACKEND_URL;
+  }
   if (engine === 'backup') {
     return buildBackupBridgeUrl(targetUrl, nodeUrl);
   }

@@ -1,5 +1,6 @@
 export type ControlPresetId = 'dpad' | 'dual-stick' | 'mouse';
-export type MoveKeyScheme = 'arrows' | 'wasd';
+export type MoveKeyScheme = 'strafe' | 'arrows' | 'wasd';
+export type FireKeyMode = 'lmb' | 'lmb-ctrl';
 export type GamepadBridgeMode = 'hybrid' | 'native';
 
 export interface KeyBinding {
@@ -44,6 +45,10 @@ export const KEY_DEFS: Record<string, KeyBinding> = {
   KeyX: { key: 'x', code: 'KeyX', keyCode: 88 },
   KeyC: { key: 'c', code: 'KeyC', keyCode: 67 },
   KeyM: { key: 'm', code: 'KeyM', keyCode: 77 },
+  Comma: { key: ',', code: 'Comma', keyCode: 188 },
+  Period: { key: '.', code: 'Period', keyCode: 190 },
+  ControlLeft: { key: 'Control', code: 'ControlLeft', keyCode: 17 },
+  AltLeft: { key: 'Alt', code: 'AltLeft', keyCode: 18 },
 };
 
 export function classifyControllerName(rawId: string): string {
@@ -80,9 +85,9 @@ export interface VirtualCursorState {
 
 /**
  * Maps a live W3C Standard Gamepad snapshot into zero-lag keyboard + mouse actions.
- * - Left Stick: Movement ONLY (WASD / Arrows)
- * - Right Stick: Camera Turn / Mouse Look ONLY (radial deadzone, zero movement keys)
- * - R2 / RT: Primary Shoot / Left Click (0) ONLY, with clean trigger threshold and immediate release
+ * - Left Stick: Movement ONLY (in 'strafe' mode sends W+ArrowUp, S+ArrowDown, A+Comma, D+Period — NEVER ArrowLeft/ArrowRight so it never turns!)
+ * - Right Stick: Camera Turn / Aim ONLY (zero movement keys; clamps lookDy=0 when horizontalTurnOnly is true so DOS/Doom never walks on Right Stick)
+ * - R2 / RT: Primary Shoot / Left Click (0) ONLY, with strict hysteresis (press >= 0.55, release < 0.25) so triggers never auto-spam
  * - L2 / LT & R1 / RB: Aim / Right Click (2)
  */
 export function mapGamepadStateToActions(
@@ -92,12 +97,16 @@ export function mapGamepadStateToActions(
     deadzone?: number;
     lookSensitivity?: number;
     prevHeldMouse?: ReadonlySet<number>;
+    horizontalTurnOnly?: boolean;
+    fireMode?: FireKeyMode;
   } = {}
 ): GamepadActionSnapshot {
   const moveScheme = options.moveScheme ?? 'wasd';
   const deadzone = options.deadzone ?? 0.22;
   const lookSensitivity = options.lookSensitivity ?? 15;
   const prevMouse = options.prevHeldMouse;
+  const horizontalTurnOnly = Boolean(options.horizontalTurnOnly);
+  const fireMode = options.fireMode ?? 'lmb';
 
   const heldMap = new Map<string, KeyBinding>();
   const addKey = (k: KeyBinding) => {
@@ -107,9 +116,12 @@ export function mapGamepadStateToActions(
   const btn = (idx: number, wasHeld = false): boolean => {
     const b = pad.buttons[idx];
     if (!b) return false;
-    if (typeof b.value === 'number') {
-      // Clean trigger threshold: press at >= 0.50, release as soon as < 0.25 (prevents sticking/spamming)
-      return wasHeld ? b.value >= 0.25 : b.value >= 0.50;
+    if (typeof b.value === 'number' && Number.isFinite(b.value)) {
+      // Binary pads sometimes report pressed=true with value=0
+      if (b.pressed && b.value === 0) return true;
+      // Strict hysteresis prevents resting trigger drift & auto-spam:
+      // must reach >= 0.55 to fire, releases immediately once < 0.25
+      return wasHeld ? b.value >= 0.25 : b.value >= 0.55;
     }
     return Boolean(b.pressed);
   };
@@ -119,21 +131,45 @@ export function mapGamepadStateToActions(
     return typeof v === 'number' && Number.isFinite(v) ? v : 0;
   };
 
-  const upKey = moveScheme === 'wasd' ? KEY_DEFS.KeyW : KEY_DEFS.ArrowUp;
-  const downKey = moveScheme === 'wasd' ? KEY_DEFS.KeyS : KEY_DEFS.ArrowDown;
-  const leftKey = moveScheme === 'wasd' ? KEY_DEFS.KeyA : KEY_DEFS.ArrowLeft;
-  const rightKey = moveScheme === 'wasd' ? KEY_DEFS.KeyD : KEY_DEFS.ArrowRight;
-
-  // Left stick: Movement ONLY (never turns)
+  // Left stick: Movement ONLY (strictly zero turning keys in 'strafe' mode)
   const lx = ax(0);
   const ly = ax(1);
-  if (ly < -deadzone || btn(12)) addKey(upKey);
-  if (ly > deadzone || btn(13)) addKey(downKey);
-  if (lx < -deadzone || btn(14)) addKey(leftKey);
-  if (lx > deadzone || btn(15)) addKey(rightKey);
+  const moveUp = ly < -deadzone || btn(12);
+  const moveDown = ly > deadzone || btn(13);
+  const moveLeft = lx < -deadzone || btn(14);
+  const moveRight = lx > deadzone || btn(15);
 
-  // Mirror D-Pad to Arrow keys when moving via WASD
-  if (moveScheme === 'wasd') {
+  if (moveScheme === 'strafe') {
+    // Universal FPS / DOOM / DOS / Modern mode:
+    // Forward/Back send BOTH W/S and Up/Down arrows; Left/Right send A/D and Doom's , / . strafe keys.
+    // NEVER sends ArrowLeft or ArrowRight so the Left Stick strictly moves and never turns.
+    if (moveUp) {
+      addKey(KEY_DEFS.KeyW);
+      addKey(KEY_DEFS.ArrowUp);
+    }
+    if (moveDown) {
+      addKey(KEY_DEFS.KeyS);
+      addKey(KEY_DEFS.ArrowDown);
+    }
+    if (moveLeft) {
+      addKey(KEY_DEFS.KeyA);
+      addKey(KEY_DEFS.Comma);
+    }
+    if (moveRight) {
+      addKey(KEY_DEFS.KeyD);
+      addKey(KEY_DEFS.Period);
+    }
+  } else if (moveScheme === 'arrows') {
+    if (moveUp) addKey(KEY_DEFS.ArrowUp);
+    if (moveDown) addKey(KEY_DEFS.ArrowDown);
+    if (moveLeft) addKey(KEY_DEFS.ArrowLeft);
+    if (moveRight) addKey(KEY_DEFS.ArrowRight);
+  } else {
+    if (moveUp) addKey(KEY_DEFS.KeyW);
+    if (moveDown) addKey(KEY_DEFS.KeyS);
+    if (moveLeft) addKey(KEY_DEFS.KeyA);
+    if (moveRight) addKey(KEY_DEFS.KeyD);
+    // Mirror D-Pad to Arrow keys when moving via WASD
     if (btn(12)) addKey(KEY_DEFS.ArrowUp);
     if (btn(13)) addKey(KEY_DEFS.ArrowDown);
     if (btn(14)) addKey(KEY_DEFS.ArrowLeft);
@@ -141,7 +177,7 @@ export function mapGamepadStateToActions(
   }
 
   // Face buttons & bumpers
-  if (btn(0)) addKey(KEY_DEFS.Space);      // A / Cross -> Jump / Action
+  if (btn(0)) addKey(KEY_DEFS.Space);      // A / Cross -> Jump / Open Door / Action
   if (btn(1)) addKey(KEY_DEFS.KeyC);       // B / Circle -> Crouch / Cancel
   if (btn(2)) addKey(KEY_DEFS.KeyE);       // X / Square -> Use / Interact
   if (btn(3)) addKey(KEY_DEFS.KeyR);       // Y / Triangle -> Reload / Alt Action
@@ -154,14 +190,18 @@ export function mapGamepadStateToActions(
   const mouseButtons: number[] = [];
   const wasLmb = Boolean(prevMouse?.has(0));
   const wasRmb = Boolean(prevMouse?.has(2));
-  if (btn(7, wasLmb)) mouseButtons.push(0);               // R2 / RT -> Shoot / Left Click ONLY
+  const shooting = btn(7, wasLmb);
+  if (shooting) {
+    mouseButtons.push(0); // R2 / RT -> Shoot / Left Click ONLY
+    if (fireMode === 'lmb-ctrl') {
+      addKey(KEY_DEFS.ControlLeft); // Classic DOOM / DOS keyboard fire compatibility
+    }
+  }
   if (btn(6, wasRmb) || btn(5, wasRmb)) mouseButtons.push(2); // L2 / R1 -> Aim / Right Click
 
   // Right stick: Camera Turn / Aim ONLY (never sends movement keys)
-  // Axes 2, 3 are standard Right Stick (X, Y) across all modern gamepads
   let rx = ax(2);
   let ry = ax(3);
-  // Fallback for non-standard gamepads where right stick is mapped to axes 3, 4
   if (Math.hypot(rx, ry) < 0.05 && pad.axes.length >= 5) {
     if (Math.hypot(ax(3), ax(4)) > 0.15) {
       rx = ax(3);
@@ -174,7 +214,8 @@ export function mapGamepadStateToActions(
   if (rMag > deadzone) {
     const scale = Math.min(1, (rMag - deadzone) / (1 - deadzone)) / rMag;
     lookDx = Math.round(rx * scale * lookSensitivity);
-    lookDy = Math.round(ry * scale * lookSensitivity);
+    // In horizontal-turn-only mode (DOOM / DOS / 2.5D), strictly zero out Y so Mouse Y never moves the player forward/backward
+    lookDy = horizontalTurnOnly ? 0 : Math.round(ry * scale * lookSensitivity);
   }
 
   return {
@@ -212,6 +253,43 @@ export function resolveIframeGameTarget(iframe: HTMLIFrameElement | null): Ifram
   }
 }
 
+function dispatchWithWindowFallback<T extends Event>(
+  target: IframeTarget,
+  eventType: string,
+  createEvent: () => T,
+  forceFallbackOnStop: boolean
+): void {
+  let reachedWin = false;
+  const probe = () => {
+    reachedWin = true;
+  };
+  if (forceFallbackOnStop) {
+    try {
+      target.win.addEventListener(eventType, probe, { once: true });
+    } catch {
+      // ignore
+    }
+  }
+  const ev = createEvent();
+  target.el.dispatchEvent(ev);
+  if (forceFallbackOnStop) {
+    try {
+      target.win.removeEventListener(eventType, probe);
+    } catch {
+      // ignore
+    }
+    // Only dispatch directly on window if the element called stopPropagation(),
+    // guaranteeing delivery without firing duplicate key/mouse events!
+    if (!reachedWin && target.el !== (target.win as unknown as HTMLElement)) {
+      try {
+        target.win.dispatchEvent(createEvent());
+      } catch {
+        // ignore
+      }
+    }
+  }
+}
+
 export function dispatchIframeKey(
   iframe: HTMLIFrameElement | null,
   binding: KeyBinding,
@@ -220,28 +298,30 @@ export function dispatchIframeKey(
   const target = resolveIframeGameTarget(iframe);
   if (!target) return false;
   try {
-    const EventCtor = (target.win as Window & { KeyboardEvent: typeof KeyboardEvent }).KeyboardEvent || KeyboardEvent;
-    const type = pressed ? 'keydown' : 'keyup';
-    const ev = new EventCtor(type, {
-      key: binding.key,
-      code: binding.code,
-      keyCode: binding.keyCode,
-      which: binding.keyCode,
-      bubbles: true,
-      cancelable: true,
-      view: target.win,
-    } as KeyboardEventInit);
-    target.el.dispatchEvent(ev);
-    // When releasing a key, also broadcast keyup to document and window
-    // so game engines with document/window key listeners never get stuck walking
-    if (!pressed) {
+    if (pressed && target.el.tagName === 'CANVAS' && target.doc.activeElement !== target.el) {
       try {
-        target.doc.dispatchEvent(ev);
-        target.win.dispatchEvent(ev);
+        target.el.focus({ preventScroll: true });
       } catch {
         // ignore
       }
     }
+    const EventCtor = (target.win as Window & { KeyboardEvent: typeof KeyboardEvent }).KeyboardEvent || KeyboardEvent;
+    const type = pressed ? 'keydown' : 'keyup';
+    dispatchWithWindowFallback(
+      target,
+      type,
+      () =>
+        new EventCtor(type, {
+          key: binding.key,
+          code: binding.code,
+          keyCode: binding.keyCode,
+          which: binding.keyCode,
+          bubbles: true,
+          cancelable: true,
+          view: target.win,
+        } as KeyboardEventInit),
+      true
+    );
     return true;
   } catch {
     return false;
@@ -253,9 +333,10 @@ export function dispatchIframeMouseMove(
   dx: number,
   dy: number,
   cursorState: VirtualCursorState,
-  options: { isDrag?: boolean } = {}
+  options: { isDrag?: boolean; horizontalTurnOnly?: boolean; wrapCursor?: boolean } = {}
 ): boolean {
-  if (dx === 0 && dy === 0) return false;
+  const safeDy = options.horizontalTurnOnly ? 0 : dy;
+  if (dx === 0 && safeDy === 0) return false;
   const target = resolveIframeGameTarget(iframe);
   if (!target) return false;
   try {
@@ -266,46 +347,74 @@ export function dispatchIframeMouseMove(
       cursorState.x = rect.left + w / 2;
       cursorState.y = rect.top + h / 2;
     }
-    cursorState.x = Math.min(rect.left + w - 1, Math.max(rect.left, cursorState.x + dx));
-    cursorState.y = Math.min(rect.top + h - 1, Math.max(rect.top, cursorState.y + dy));
+
+    if (options.wrapCursor) {
+      // In camera-look mode, wrap inside canvas bounds so engines reading clientX deltas never hit an invisible wall
+      let nextX = cursorState.x + dx;
+      if (nextX <= rect.left + 2) nextX = rect.left + w - 4;
+      else if (nextX >= rect.left + w - 2) nextX = rect.left + 4;
+      cursorState.x = nextX;
+      if (!options.horizontalTurnOnly) {
+        let nextY = cursorState.y + safeDy;
+        if (nextY <= rect.top + 2) nextY = rect.top + h - 4;
+        else if (nextY >= rect.top + h - 2) nextY = rect.top + 4;
+        cursorState.y = nextY;
+      }
+    } else {
+      cursorState.x = Math.min(rect.left + w - 1, Math.max(rect.left, cursorState.x + dx));
+      if (!options.horizontalTurnOnly) {
+        cursorState.y = Math.min(rect.top + h - 1, Math.max(rect.top, cursorState.y + safeDy));
+      }
+    }
+
     // For camera turn / look, buttons is ALWAYS 0 so mousemove NEVER accidentally triggers weapon fire
     const buttonsMask = options.isDrag ? (cursorState.buttonsMask ?? 0) : 0;
     const whichVal = buttonsMask > 0 ? 1 : 0;
 
     const PointerCtor = (target.win as Window & { PointerEvent?: typeof PointerEvent }).PointerEvent;
     if (typeof PointerCtor === 'function') {
-      const pev = new PointerCtor('pointermove', {
-        bubbles: true,
-        cancelable: true,
-        view: target.win,
-        pointerId: 1,
-        pointerType: 'mouse',
-        isPrimary: true,
-        clientX: cursorState.x,
-        clientY: cursorState.y,
-        movementX: dx,
-        movementY: dy,
-        button: buttonsMask > 0 ? 0 : -1,
-        buttons: buttonsMask,
-        which: whichVal,
-      } as PointerEventInit);
-      target.el.dispatchEvent(pev);
+      dispatchWithWindowFallback(
+        target,
+        'pointermove',
+        () =>
+          new PointerCtor('pointermove', {
+            bubbles: true,
+            cancelable: true,
+            view: target.win,
+            pointerId: 1,
+            pointerType: 'mouse',
+            isPrimary: true,
+            clientX: cursorState.x,
+            clientY: cursorState.y,
+            movementX: dx,
+            movementY: safeDy,
+            button: buttonsMask > 0 ? 0 : -1,
+            buttons: buttonsMask,
+            which: whichVal,
+          } as PointerEventInit),
+        false
+      );
     }
 
     const MouseCtor = (target.win as Window & { MouseEvent: typeof MouseEvent }).MouseEvent || MouseEvent;
-    const mev = new MouseCtor('mousemove', {
-      bubbles: true,
-      cancelable: true,
-      view: target.win,
-      clientX: cursorState.x,
-      clientY: cursorState.y,
-      movementX: dx,
-      movementY: dy,
-      button: 0,
-      buttons: buttonsMask,
-      which: whichVal,
-    });
-    target.el.dispatchEvent(mev);
+    dispatchWithWindowFallback(
+      target,
+      'mousemove',
+      () =>
+        new MouseCtor('mousemove', {
+          bubbles: true,
+          cancelable: true,
+          view: target.win,
+          clientX: cursorState.x,
+          clientY: cursorState.y,
+          movementX: dx,
+          movementY: safeDy,
+          button: 0,
+          buttons: buttonsMask,
+          which: whichVal,
+        }),
+      false
+    );
     return true;
   } catch {
     return false;
@@ -338,101 +447,48 @@ export function dispatchIframeMouseButton(
 
     const pointerType = pressed ? 'pointerdown' : 'pointerup';
     const mouseType = pressed ? 'mousedown' : 'mouseup';
-    const whichVal = pressed ? (button === 2 ? 3 : button === 1 ? 2 : 1) : 0;
+    // Standard DOM MouseEvent.which is button + 1 on BOTH down and up (1=left, 2=middle, 3=right).
+    // Sending which=0 on mouseup causes SDL/Emscripten/Boxedwine64/DOS games to ignore the release and keep shooting forever!
+    const whichVal = button === 2 ? 3 : button === 1 ? 2 : 1;
 
-    // Dispatch to target element (canvas / active game element)
     if (typeof PointerCtor === 'function') {
-      target.el.dispatchEvent(
-        new PointerCtor(pointerType, {
+      dispatchWithWindowFallback(
+        target,
+        pointerType,
+        () =>
+          new PointerCtor(pointerType, {
+            bubbles: true,
+            cancelable: true,
+            view: target.win,
+            pointerId: 1,
+            pointerType: 'mouse',
+            isPrimary: true,
+            button,
+            buttons: nextMask,
+            which: whichVal,
+            clientX,
+            clientY,
+          } as PointerEventInit),
+        !pressed
+      );
+    }
+
+    dispatchWithWindowFallback(
+      target,
+      mouseType,
+      () =>
+        new MouseCtor(mouseType, {
           bubbles: true,
           cancelable: true,
           view: target.win,
-          pointerId: 1,
-          pointerType: 'mouse',
-          isPrimary: true,
           button,
           buttons: nextMask,
           which: whichVal,
           clientX,
           clientY,
-        } as PointerEventInit)
-      );
-    }
-    target.el.dispatchEvent(
-      new MouseCtor(mouseType, {
-        bubbles: true,
-        cancelable: true,
-        view: target.win,
-        button,
-        buttons: nextMask,
-        which: whichVal,
-        clientX,
-        clientY,
-      })
+        }),
+      !pressed
     );
-
-    // When releasing mouse buttons, also deliver pointerup/mouseup to document and window
-    // so games that attach listeners to document or window NEVER get stuck in auto-fire mode
-    if (!pressed) {
-      try {
-        if (typeof PointerCtor === 'function') {
-          target.doc.dispatchEvent(
-            new PointerCtor('pointerup', {
-              bubbles: true,
-              cancelable: true,
-              view: target.win,
-              pointerId: 1,
-              pointerType: 'mouse',
-              button,
-              buttons: nextMask,
-              which: 0,
-              clientX,
-              clientY,
-            } as PointerEventInit)
-          );
-          target.win.dispatchEvent(
-            new PointerCtor('pointerup', {
-              bubbles: false,
-              cancelable: true,
-              view: target.win,
-              pointerId: 1,
-              pointerType: 'mouse',
-              button,
-              buttons: nextMask,
-              which: 0,
-              clientX,
-              clientY,
-            } as PointerEventInit)
-          );
-        }
-        target.doc.dispatchEvent(
-          new MouseCtor('mouseup', {
-            bubbles: true,
-            cancelable: true,
-            view: target.win,
-            button,
-            buttons: nextMask,
-            which: 0,
-            clientX,
-            clientY,
-          })
-        );
-        target.win.dispatchEvent(
-          new MouseCtor('mouseup', {
-            bubbles: false,
-            cancelable: true,
-            view: target.win,
-            button,
-            buttons: nextMask,
-            which: 0,
-            clientX,
-            clientY,
-          })
-        );
-      } catch {
-        // ignore
-      }
-    }
 
     if (!pressed && button === 0 && options.emitClick) {
       target.el.dispatchEvent(
